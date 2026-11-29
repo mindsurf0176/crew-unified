@@ -1,0 +1,3 @@
+# Unified diffs contain required blank context-line prefixes.
+# Applied source is checked by each pinned preparation helper.
+patches/*.patch -whitespace

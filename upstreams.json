@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "codex": {
+    "repository": "https://github.com/openai/codex.git",
+    "tag": "rust-v0.172.0",
+    "base_commit": "3d86e43b075adeba2193ec5c22ac92f55afd82e6",
+    "patch": "patches/codex-inference.patch",
+    "patch_sha256": "d2056737f725cdc8a0f4fcddc571df8ae3d9b33d72d902ad2a1a103774b5f8d3",
+    "rust_toolchain": "1.99.1",
+    "build_package": "codex-exec",
+    "binary": "codex-exec",
+    "license": "Apache-2.0",
+    "artifact_status": "build locally; no public binaries published"
+  },
+  "allowed_commands": {
+    "repository": "https://github.com/kirodotdev/KiroCrew",
+    "tag": "v0.13.1",
+    "source": "src/kiro_crew/platform/allowed_commands.py",
+    "vendored": "src/kiro_unified/_vendor/allowed_commands.py",
+    "sha256": "79a443ca8f549c4fa879691a09d6c3b35e3ebe088186fea5f71afb209a70ea6f",
+    "license": "Apache-2.0"
+  }
+}

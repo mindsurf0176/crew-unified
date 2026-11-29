@@ -1,0 +1,14 @@
+Crew Unified
+
+Independent integration project; not an official Kiro, OpenAI, Anthropic or Google product.
+
+The Kiro Crew integration patch modifies KiroCrew (Apache-2.0).
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+The inference-only Codex patch modifies OpenAI Codex (Apache-2.0).
+Copyright 2025 OpenAI. Upstream notices are preserved under third_party/.
+
+OpenCodex is a product-reference source for onboarding, diagnostics and reversible
+configuration. No OpenCodex code, assets or trademarks are bundled.
+
+The unmodified bounded command parser at src/kiro_unified/_vendor/allowed_commands.py
+is vendored from KiroCrew v0.13.1 under Apache-2.0.

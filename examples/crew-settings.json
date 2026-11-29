@@ -1,0 +1,9 @@
+{
+  "agent": {
+    "acp_backend": "unified",
+    "member_acp_backend": "unified",
+    "model": "auto",
+    "unified_models": ["codex-login/auto", "claude-login/auto", "gemini-login/auto"],
+    "unified_env": {}
+  }
+}

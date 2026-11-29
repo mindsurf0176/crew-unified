@@ -1,0 +1,34 @@
+[project]
+name = "crew-unified"
+version = "0.1.0a1"
+description = "One Crew policy runtime with interchangeable model connections"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "third_party/**/LICENSE", "third_party/**/NOTICE"]
+requires-python = ">=3.12"
+dependencies = ["PyYAML>=6.0.2", "jsonschema>=4.23", "httpx>=0.28"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development",
+]
+
+[project.scripts]
+crew-unified = "kiro_unified.cli:main"
+kiro-unified = "kiro_unified.server:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kiro_unified"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.25", "build>=1.2"]

@@ -1,0 +1,557 @@
+"""Inference transports. Tool execution belongs exclusively to the common engine.
+
+CLI routes expose no native tools. API routes return native function calls as
+Actions; a provider response never executes a function locally.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import tempfile
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from jsonschema import ValidationError, validate
+
+
+class ProviderError(RuntimeError):
+    """A transport failed without exposing its credentials or provider body."""
+
+
+@dataclass(frozen=True)
+class Action:
+    text: str = ""
+    tool: str | None = None
+    arguments: dict = field(default_factory=dict)
+
+
+class Provider:
+    async def generate(
+        self, messages: list[dict], tools: list[dict], *, model: str, cwd: str, effort: str = ""
+    ) -> Action:
+        raise NotImplementedError
+
+
+ACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "text": {"type": "string"},
+        "tool": {"type": ["string", "null"]},
+        "arguments": {"type": "object"},
+    },
+    "required": ["text", "tool", "arguments"],
+    "additionalProperties": False,
+}
+LOGIN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "text": {"type": "string"},
+        "tool": {"type": ["string", "null"]},
+        "arguments_json": {"type": "string"},
+    },
+    "required": ["text", "tool", "arguments_json"],
+    "additionalProperties": False,
+}
+MAX_OUTPUT_BYTES = 2 * 1024 * 1024
+CLI_TIMEOUT = 180
+API_TIMEOUT = 120
+GEMINI_INFERENCE_CLI_VERSION = "0.46.0"
+
+
+def _tools(tools: list[dict]) -> list[dict]:
+    normalized = []
+    names = set()
+    for tool in tools:
+        name = tool.get("name")
+        schema = tool.get("inputSchema", tool.get("parameters", {"type": "object"}))
+        if not isinstance(name, str) or not name or name in names or not isinstance(schema, dict):
+            raise ProviderError("The common runtime supplied an invalid or duplicate tool declaration.")
+        names.add(name)
+        normalized.append({"name": name, "description": f"Kiro tool {name}.\n{tool.get('description', '')}", "schema": schema})
+    return normalized
+
+
+def parse_action(value: Any, tools: list[dict]) -> Action:
+    """Parse a complete decision and verify it names a declared tool."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            raise ProviderError("The model did not return a complete JSON action.") from None
+    try:
+        validate(value, ACTION_SCHEMA)
+    except ValidationError:
+        raise ProviderError("The model returned an invalid action shape.") from None
+    if value["tool"] is None:
+        if value["arguments"]:
+            raise ProviderError("A text response cannot carry tool arguments.")
+        if not value["text"].strip():
+            raise ProviderError("The model returned neither a tool decision nor final text.")
+        return Action(text=value["text"])
+    declared = {tool["name"]: tool for tool in _tools(tools)}
+    tool = declared.get(value["tool"])
+    if tool is None:
+        raise ProviderError("The model requested a tool not offered by the common runtime.")
+    try:
+        validate(value["arguments"], tool["schema"])
+    except ValidationError:
+        raise ProviderError("The model returned arguments that do not match the tool schema.") from None
+    return Action(text=value["text"], tool=value["tool"], arguments=value["arguments"])
+
+
+def _native_action(name: str, arguments: Any, text: str, tools: list[dict]) -> Action:
+    """Restore our real tool names from the API-safe aliases sent on this turn."""
+    declarations = _tools(tools)
+    aliases = {f"tool_{index}": tool["name"] for index, tool in enumerate(declarations)}
+    if name not in aliases:
+        raise ProviderError("The provider returned an unknown function name.")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except json.JSONDecodeError:
+            raise ProviderError("The provider returned incomplete function arguments.") from None
+    return parse_action({"text": text, "tool": aliases[name], "arguments": arguments}, tools)
+
+
+def _messages(messages: list[dict]) -> list[dict[str, str]]:
+    result = []
+    for message in messages:
+        role, content = message.get("role"), message.get("content")
+        if role not in {"system", "user", "assistant", "tool"} or not isinstance(content, str):
+            raise ProviderError("The common runtime supplied an invalid message.")
+        # Canonical history contains no vendor-specific call ids. A tool result
+        # is context for the next model decision, not a new native API call.
+        if role == "tool":
+            role, content = "user", "Common runtime tool result:\n" + content
+        result.append({"role": role, "content": content})
+    return result
+
+
+def _api_model(model: str) -> str:
+    if not isinstance(model, str) or not model.strip() or model == "auto":
+        raise ProviderError("Choose an explicit model id for this API connection.")
+    return model
+
+
+def _effort(value: str) -> str:
+    if not isinstance(value, str):
+        raise ProviderError("Choose auto, low, medium or high reasoning effort.")
+    if value in ("", "auto"):
+        return ""
+    if value not in {"low", "medium", "high"}:
+        raise ProviderError("Choose auto, low, medium or high reasoning effort.")
+    return value
+
+
+def supported_efforts(route: str, model: str = "auto", *, metadata: dict | None = None) -> list[str]:
+    """Connector-representable levels, not a promise of model/account access.
+
+    Anthropic API support is verified from authoritative model metadata when
+    requested. An omitted metadata argument keeps the UI capable of offering
+    the connector's options before that authenticated check can run.
+    """
+    levels = ["low", "medium", "high"]
+    if route == "anthropic-api":
+        if metadata is None:
+            return levels
+        capabilities = metadata.get("capabilities")
+        capability = capabilities.get("effort") if isinstance(capabilities, dict) else None
+        if not isinstance(capability, dict) or capability.get("supported") is not True:
+            return []
+        return [level for level in levels if isinstance(capability.get(level), dict) and capability[level].get("supported") is True]
+    if route in {"codex-login", "openai-api"}:
+        if model == "auto" and route == "codex-login":
+            return levels
+        if not isinstance(model, str) or not re.match(r"^(?:o[134](?:-|$)|gpt-[56](?:[.-]|$))", model):
+            return []
+        if "chat-latest" in model:
+            return []
+        return ["high"] if "-pro" in model else levels
+    if route == "claude-login":
+        if model in {"auto", "opus", "sonnet", "fable"}:
+            return levels
+        if isinstance(model, str) and model.startswith(("claude-opus-4-5", "claude-opus-4-6", "claude-sonnet-4-6")):
+            return levels
+    return []
+
+
+def _require_effort(route: str, model: str, effort: str) -> str:
+    effort = _effort(effort)
+    if effort and effort not in supported_efforts(route, model):
+        raise ProviderError(f"{route} cannot apply the requested reasoning effort for this model; choose auto or a supported model. The setting was not silently ignored.")
+    return effort
+
+
+def _objects(value: Any) -> list[dict]:
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise ProviderError("The provider returned an invalid response shape.")
+    return value
+
+
+def _text_action(text: str) -> Action:
+    if not text.strip():
+        raise ProviderError("The provider returned neither a tool decision nor final text.")
+    return Action(text=text)
+
+
+class APIProvider(Provider):
+    """Official HTTPS APIs only; errors omit response bodies and secret values."""
+
+    def __init__(self, route: str, *, client: httpx.AsyncClient | None = None, credentials: dict[str, str] | None = None):
+        self.route = route
+        self.client = client
+        self.credentials = dict(credentials or {})
+        self._model_effort_metadata: dict[str, dict] = {}
+
+    def _key(self) -> str:
+        names = {
+            "openai-api": ("OPENAI_API_KEY",),
+            "anthropic-api": ("ANTHROPIC_API_KEY",),
+            "gemini-api": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+        }[self.route]
+        for source in (self.credentials, os.environ):
+            for name in names:
+                if name in source:
+                    value = source[name]
+                    if not isinstance(value, str) or not value.strip():
+                        raise ProviderError(f"The configured {name} connection is empty or invalid.")
+                    return value
+        raise ProviderError(f"{self.route} needs an existing {' or '.join(names)} connection. No key was created.")
+
+    async def _post(self, url: str, headers: dict, body: dict) -> dict:
+        try:
+            if self.client is not None:
+                response = await self.client.post(url, headers=headers, json=body, timeout=API_TIMEOUT)
+            else:
+                async with httpx.AsyncClient(follow_redirects=False) as client:
+                    response = await client.post(url, headers=headers, json=body, timeout=API_TIMEOUT)
+        except httpx.HTTPError:
+            raise ProviderError(f"{self.route} could not reach the official provider API.") from None
+        if response.status_code >= 300:
+            raise ProviderError(f"{self.route} request failed (HTTP {response.status_code}); check the connection, quota and model access.")
+        try:
+            result = response.json()
+        except (ValueError, TypeError):
+            raise ProviderError(f"{self.route} returned an invalid JSON response.") from None
+        if not isinstance(result, dict):
+            raise ProviderError(f"{self.route} returned an invalid response shape.")
+        return result
+
+    async def _anthropic_effort(self, model: str, key: str, effort: str) -> None:
+        if model not in self._model_effort_metadata:
+            headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+            url = f"https://api.anthropic.com/v1/models/{quote(model, safe='')}"
+            try:
+                if self.client is not None:
+                    response = await self.client.get(url, headers=headers, timeout=API_TIMEOUT, follow_redirects=False)
+                else:
+                    async with httpx.AsyncClient(follow_redirects=False) as client:
+                        response = await client.get(url, headers=headers, timeout=API_TIMEOUT)
+            except httpx.HTTPError:
+                raise ProviderError("anthropic-api could not verify model reasoning-effort support.") from None
+            if response.status_code >= 300:
+                raise ProviderError(f"anthropic-api could not verify model reasoning-effort support (HTTP {response.status_code}); no inference request was sent.")
+            try:
+                metadata = response.json()
+            except (ValueError, TypeError):
+                raise ProviderError("anthropic-api returned invalid model capability metadata.") from None
+            if not isinstance(metadata, dict):
+                raise ProviderError("anthropic-api returned invalid model capability metadata.")
+            self._model_effort_metadata[model] = metadata
+        if effort not in supported_efforts(self.route, model, metadata=self._model_effort_metadata[model]):
+            raise ProviderError("The Anthropic model does not advertise the requested reasoning effort; no inference request was sent. Choose auto or a supported model.")
+
+    async def generate(self, messages: list[dict], tools: list[dict], *, model: str, cwd: str, effort: str = "") -> Action:
+        model = _api_model(model)
+        effort = _require_effort(self.route, model, effort)
+        key = self._key()
+        history, declarations = _messages(messages), _tools(tools)
+        if self.route == "openai-api":
+            definitions = [{"type": "function", "name": f"tool_{i}", "description": t["description"], "parameters": t["schema"]} for i, t in enumerate(declarations)]
+            body = {"model": model, "input": history, "tools": definitions, "parallel_tool_calls": False, "store": False}
+            if effort:
+                body["reasoning"] = {"effort": effort}
+            result = await self._post("https://api.openai.com/v1/responses", {"Authorization": f"Bearer {key}"}, body)
+            if result.get("status") in {"failed", "cancelled", "incomplete"}:
+                raise ProviderError("openai-api did not complete the model response.")
+            calls, text = [], []
+            for item in _objects(result.get("output", [])):
+                if item.get("type") == "function_call":
+                    calls.append(item)
+                elif item.get("type") == "message":
+                    text.extend(part["text"] for part in _objects(item.get("content", [])) if part.get("type") == "output_text" and isinstance(part.get("text"), str))
+            if len(calls) > 1:
+                raise ProviderError("The provider returned multiple tool decisions; none were executed.")
+            if calls:
+                return _native_action(calls[0].get("name", ""), calls[0].get("arguments"), "\n".join(text), tools)
+            return _text_action("\n".join(text))
+        if self.route == "anthropic-api":
+            system = "\n\n".join(m["content"] for m in history if m["role"] == "system")
+            body = {"model": model, "max_tokens": 4096, "system": system,
+                    "messages": [m for m in history if m["role"] != "system"],
+                    "tools": [{"name": f"tool_{i}", "description": t["description"], "input_schema": t["schema"]} for i, t in enumerate(declarations)]}
+            if declarations:
+                body["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
+            if effort:
+                await self._anthropic_effort(model, key, effort)
+                body["output_config"] = {"effort": effort}
+            result = await self._post("https://api.anthropic.com/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, body)
+            if result.get("stop_reason") == "max_tokens":
+                raise ProviderError("anthropic-api reached the output limit before completing its decision.")
+            parts = _objects(result.get("content", []))
+            calls = [p for p in parts if p.get("type") == "tool_use"]
+            text = "\n".join(p["text"] for p in parts if p.get("type") == "text" and isinstance(p.get("text"), str))
+            if len(calls) > 1:
+                raise ProviderError("The provider returned multiple tool decisions; none were executed.")
+            if calls:
+                return _native_action(calls[0].get("name", ""), calls[0].get("input"), text, tools)
+            return _text_action(text)
+        system = "\n\n".join(m["content"] for m in history if m["role"] == "system")
+        body = {"contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]} for m in history if m["role"] != "system"]}
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": system}]}
+        if declarations:
+            body["tools"] = [{"functionDeclarations": [{"name": f"tool_{i}", "description": t["description"], "parametersJsonSchema": t["schema"]} for i, t in enumerate(declarations)]}]
+        model_name = model.removeprefix("models/")
+        result = await self._post(f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model_name, safe='')}:generateContent", {"x-goog-api-key": key}, body)
+        candidates = _objects(result.get("candidates", []))
+        if len(candidates) != 1 or candidates[0].get("finishReason") not in {None, "STOP"}:
+            raise ProviderError("gemini-api did not return one complete model decision.")
+        content = candidates[0].get("content", {})
+        if not isinstance(content, dict):
+            raise ProviderError("gemini-api returned an invalid response shape.")
+        parts = _objects(content.get("parts", []))
+        calls = [p["functionCall"] for p in parts if "functionCall" in p]
+        if any(not isinstance(call, dict) for call in calls):
+            raise ProviderError("gemini-api returned an invalid function decision.")
+        text = "\n".join(p["text"] for p in parts if isinstance(p.get("text"), str))
+        if len(calls) > 1:
+            raise ProviderError("The provider returned multiple tool decisions; none were executed.")
+        if calls:
+            return _native_action(calls[0].get("name", ""), calls[0].get("args"), text, tools)
+        return _text_action(text)
+
+
+def _login_env() -> dict[str, str]:
+    """A subscription route must not silently charge an inherited API key."""
+    env = dict(os.environ)
+    for name in tuple(env):
+        if name.endswith(("_API_KEY", "_API_TOKEN")) or name in {
+            "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE",
+            "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_GCA", "GOOGLE_APPLICATION_CREDENTIALS",
+            "CODE_ASSIST_ENDPOINT", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+        }:
+            env.pop(name, None)
+    env.pop("CLAUDECODE", None)
+    return env
+
+
+async def _run_cli(argv: list[str], *, prompt: str = "", env: dict[str, str], cwd: str) -> str:
+    """Bounded subprocess IO; abort kills the whole inference process tree."""
+    try:
+        proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE, env=env, cwd=cwd, start_new_session=True)
+    except OSError:
+        raise ProviderError("The selected login CLI could not be started.") from None
+
+    async def bounded(stream):
+        parts, size = [], 0
+        while chunk := await stream.read(16384):
+            size += len(chunk)
+            if size > MAX_OUTPUT_BYTES:
+                raise ProviderError("The login CLI exceeded its response limit.")
+            parts.append(chunk)
+        return b"".join(parts)
+
+    async def send_input():
+        try:
+            proc.stdin.write(prompt.encode())
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            proc.stdin.close()
+
+    async def exchange():
+        stdout, _stderr, _ = await asyncio.gather(bounded(proc.stdout), bounded(proc.stderr), send_input())
+        await proc.wait()
+        return stdout
+
+    try:
+        stdout = await asyncio.wait_for(exchange(), CLI_TIMEOUT)
+    except BaseException as error:
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+        if isinstance(error, TimeoutError):
+            raise ProviderError("The login CLI exceeded its inference time limit.") from None
+        raise
+    if proc.returncode:
+        try:
+            failure = json.loads(stdout)
+        except (ValueError, TypeError):
+            failure = {}
+        if isinstance(failure, dict) and failure.get("api_error_code") == "oauth_not_allowed_for_organization":
+            raise ProviderError("Claude subscription access was refused (oauth_not_allowed_for_organization, HTTP 403). Check that account's organization and subscription access, or explicitly select the Anthropic API connection. No API fallback was attempted.")
+        raise ProviderError(f"The login CLI exited with status {proc.returncode}; check its sign-in and model access.")
+    return stdout.decode(errors="replace")
+
+
+def _login_prompt(messages: list[dict], tools: list[dict], cwd: str) -> str:
+    return json.dumps({"instruction": "Return exactly one JSON action matching the schema. Do not run any native tool. The common runtime executes requested tools after Kiro policy and approval. arguments_json must be a JSON object serialized as a string. Use tool=null and arguments_json=\"{}\" for a final text response.",
+                       "schema": LOGIN_SCHEMA, "working_directory": cwd, "messages": _messages(messages),
+                       "available_tools": _tools(tools)}, ensure_ascii=False)
+
+
+def _login_action(value: Any, tools: list[dict]) -> Action:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            raise ProviderError("The login model did not return a complete JSON decision.") from None
+    try:
+        validate(value, LOGIN_SCHEMA)
+        arguments = json.loads(value["arguments_json"])
+    except (ValidationError, json.JSONDecodeError):
+        raise ProviderError("The login model returned an invalid decision shape.") from None
+    return parse_action({"text": value["text"], "tool": value["tool"], "arguments": arguments}, tools)
+
+
+def _assert_codex_no_native_tools(raw: str) -> None:
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            raise ProviderError("The inference-only Codex build returned an invalid event stream.") from None
+        if not isinstance(event, dict) or event.get("type") in {"error", "turn.failed"}:
+            raise ProviderError("The inference-only Codex build did not complete its decision.")
+        if event.get("type", "").startswith("item."):
+            item = event.get("item")
+            # Exec's Error item is also used for nonfatal startup warnings and
+            # model reroute notices. Fatal errors have top-level error/turn.failed.
+            if not isinstance(item, dict) or item.get("type") not in {"agent_message", "reasoning", "error"}:
+                raise ProviderError("The inference-only Codex build reported a native tool item; its response was refused.")
+
+
+class LoginProvider(Provider):
+    def __init__(self, route: str):
+        self.route = route
+
+    async def generate(self, messages: list[dict], tools: list[dict], *, model: str, cwd: str, effort: str = "") -> Action:
+        effort = _require_effort(self.route, model, effort)
+        if self.route == "codex-login":
+            binary = os.environ.get("KIRO_CODEX_INFERENCE_BIN")
+            if not binary or not Path(binary).is_file():
+                raise ProviderError("codex-login needs the verified inference-only Codex build with an empty native ToolPolicy. Install it and set KIRO_CODEX_INFERENCE_BIN; the ordinary CLI is not used as a fallback.")
+        else:
+            binary = shutil.which("claude" if self.route == "claude-login" else "gemini")
+        if not binary:
+            raise ProviderError(f"Install and sign in to the official {'Claude Code' if self.route == 'claude-login' else 'Gemini CLI'} first.")
+        env = _login_env()
+        with tempfile.TemporaryDirectory(prefix="kiro-inference-", dir=os.environ.get("KIRO_UNIFIED_SCRATCH")) as scratch:
+            prompt = _login_prompt(messages, tools, cwd)
+            if self.route == "codex-login":
+                help_text = await _run_cli([binary, "--help"], env=env, cwd=scratch)
+                if "--kiro-inference-only" not in help_text:
+                    raise ProviderError("KIRO_CODEX_INFERENCE_BIN does not expose the verified inference-only contract.")
+                schema = Path(scratch) / "action-schema.json"
+                schema.write_text(json.dumps(LOGIN_SCHEMA))
+                output = Path(scratch) / "decision.json"
+                env["KIRO_CODEX_INFERENCE_ONLY"] = "1"
+                argv = [binary, "--kiro-inference-only", "--ignore-user-config", "--ignore-rules", "--ephemeral",
+                        "--skip-git-repo-check", "--sandbox", "read-only", "--json", "--output-schema", str(schema),
+                        "--output-last-message", str(output)]
+                for setting in ['approval_policy="never"', 'web_search="disabled"', 'features.hooks=false',
+                                'features.plugins=false', 'features.apps=false', 'features.skill_search=false',
+                                'features.skip_host_skill_discovery=true', 'project_doc_max_bytes=0',
+                                'features.code_mode=false', 'features.code_mode_host=false', 'features.code_mode_only=false',
+                                'features.shell_snapshot=false', 'features.unified_exec=false', 'features.shell_tool=false',
+                                'suppress_unstable_features_warning=true']:
+                    argv.extend(["--config", setting])
+                if model != "auto":
+                    argv.extend(["--model", model])
+                if effort:
+                    argv.extend(["--config", f"model_reasoning_effort={json.dumps(effort)}"])
+                argv.append("-")
+            elif self.route == "claude-login":
+                help_text = await _run_cli([binary, "--help"], env=env, cwd=scratch)
+                if any(flag not in help_text for flag in ("--safe-mode", "--tools", "--strict-mcp-config", "--json-schema", "--no-session-persistence")):
+                    raise ProviderError("This Claude Code version cannot establish the required inference-only mode. Update the official CLI.")
+                if effort and "--effort" not in help_text:
+                    raise ProviderError("This Claude Code version cannot apply the requested reasoning effort. Update the official CLI or choose auto.")
+                argv = [binary, "--print", "--safe-mode", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                        "--disable-slash-commands", "--no-chrome", "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(LOGIN_SCHEMA),
+                        "--settings", '{"disableAllHooks":true}', "--permission-prompts", "none"]
+                if model != "auto":
+                    argv.extend(["--model", model])
+                if effort:
+                    argv.extend(["--effort", effort])
+            else:
+                version = (await _run_cli([binary, "--version"], env=env, cwd=scratch)).strip()
+                if version != GEMINI_INFERENCE_CLI_VERSION:
+                    raise ProviderError(f"This Gemini CLI version has not been verified for an empty tools registry (verified: {GEMINI_INFERENCE_CLI_VERSION}). Use its API connection until verified.")
+                home = Path(scratch)
+                isolated = home / ".gemini"
+                isolated.mkdir(mode=0o700)
+                original = Path(os.environ.get("GEMINI_CLI_HOME", str(Path.home()))) / ".gemini"
+                oauth = original / "oauth_creds.json"
+                if not oauth.is_file():
+                    raise ProviderError("Gemini CLI subscription sign-in was not found. Sign in with the official Gemini CLI first.")
+                for filename in ("oauth_creds.json", "google_accounts.json"):
+                    source = original / filename
+                    if source.is_file():
+                        (isolated / filename).symlink_to(source)
+                settings = {"tools": {"core": [], "discoveryCommand": None}, "mcpServers": {}, "hooksConfig": {"enabled": False},
+                            "skills": {"enabled": False}, "experimental": {"enableAgents": False}, "context": {"fileName": []},
+                            "security": {"auth": {"selectedType": "oauth-personal"}}}
+                config = isolated / "settings.json"
+                config.write_text(json.dumps(settings))
+                empty = home / "system-defaults.json"
+                empty.write_text("{}")
+                env.update({"GEMINI_CLI_HOME": scratch, "GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(config),
+                            "GEMINI_CLI_SYSTEM_DEFAULTS_PATH": str(empty), "GEMINI_CLI_NO_RELAUNCH": "true"})
+                argv = [binary, "--prompt", "Return only the JSON action for the supplied common-runtime conversation.", "--output-format", "json", "--extensions", "none"]
+                if model != "auto":
+                    argv.extend(["--model", model])
+            raw = await _run_cli(argv, prompt=prompt, env=env, cwd=scratch)
+            if self.route == "codex-login":
+                _assert_codex_no_native_tools(raw)
+                if not output.is_file():
+                    raise ProviderError("The inference-only Codex build returned no final decision.")
+                return _login_action(output.read_text(), tools)
+        try:
+            envelope = json.loads(raw)
+        except json.JSONDecodeError:
+            raise ProviderError("The login CLI did not return a valid JSON response.") from None
+        if not isinstance(envelope, dict) or envelope.get("is_error") or envelope.get("error") or envelope.get("permission_denials"):
+            raise ProviderError("The login CLI could not complete the model request.")
+        if self.route == "claude-login":
+            value = envelope.get("structured_output", envelope.get("result"))
+        else:
+            value = envelope.get("response")
+            stats = envelope.get("stats", {})
+            tool_stats = stats.get("tools", {}) if isinstance(stats, dict) else None
+            if not isinstance(tool_stats, dict):
+                raise ProviderError("Gemini CLI returned invalid inference statistics.")
+            if tool_stats.get("totalCalls", 0):
+                raise ProviderError("Gemini CLI reported a native tool call; the response was refused.")
+        return _login_action(value, tools)
+
+
+def make_provider(route: str, *, credentials: dict[str, str] | None = None) -> Provider:
+    if route in {"openai-api", "anthropic-api", "gemini-api"}:
+        return APIProvider(route, credentials=credentials)
+    if route in {"codex-login", "claude-login", "gemini-login"}:
+        return LoginProvider(route)
+    raise ProviderError("Unknown model connection; select a configured login or official API route.")

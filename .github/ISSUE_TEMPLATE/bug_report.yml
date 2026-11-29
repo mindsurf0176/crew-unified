@@ -1,0 +1,19 @@
+name: Bug report
+description: A reproducible runtime or integration failure
+body:
+  - type: textarea
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Versions and local diagnostic summary
+      description: Remove account names, paths and all credentials. Local checks do not prove live auth.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Minimal synthetic reproduction
+    validations:
+      required: true

@@ -1,0 +1,12 @@
+{
+  "upstream": "https://github.com/kirodotdev/KiroCrew",
+  "tag": "v0.13.1",
+  "base_commit": "e9178c0de9e6e9ba30ac75d2bbf1c4f34788bb59",
+  "integration_source_commit": "47fce48f",
+  "patch_sha256": "9a412c02c76aae75922e0f582100ee2ddb4b2cd43f260abdeefc4ece8b4db728",
+  "notes": [
+    "Portable source integration; workstation launchers excluded.",
+    "Adds host-owned masked state broker; separate from unchanged installed integration.",
+    "No desktop binary or frontend build included."
+  ]
+}
