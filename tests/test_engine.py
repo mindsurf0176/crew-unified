@@ -46,6 +46,31 @@ def make_engine(tmp_path, provider=None, spec=None, approved=True, read_only=Fal
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read_only", [False, True])
+async def test_executor_mode_description_matches_actual_offered_permissions(tmp_path, read_only):
+    provider = QueueProvider([Action(text="Done")])
+    runtime, approvals, _ = make_engine(tmp_path, provider=provider, read_only=read_only)
+    await runtime.start([])
+    try:
+        assert await runtime.turn("Describe the workspace using only available tools") == "Done"
+        request, = provider.requests
+        instruction = request["messages"][0]["content"]
+        mode = "read-only" if read_only else "Kiro settings"
+        assert "Crew executor mode: " + mode + "." in instruction
+        assert "The inference provider sandbox does not set this executor mode." in instruction
+        offered = {tool["name"] for tool in request["tools"]}
+        assert ("fs_write" in offered) is (not read_only)
+        assert ("execute_bash" in offered) is (not read_only)
+        assert approvals == []
+        if read_only:
+            with pytest.raises(PolicyError):
+                await runtime.execute("fs_write", {"path": "blocked.txt", "content": "NO"})
+            assert not (tmp_path / "blocked.txt").exists()
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_distinct_providers_share_steering_hooks_and_policy(tmp_path):
     seen = []
     for label in ("provider-one", "provider-two"):

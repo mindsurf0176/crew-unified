@@ -504,6 +504,10 @@ def _login_prompt(messages: list[dict], tools: list[dict], cwd: str, *, structur
         instruction = (
             "Return exactly one JSON action matching the schema. Do not run any native tool. "
             "The common runtime executes requested tools after Kiro policy and approval. "
+            "The CLI read-only sandbox isolates this inference process; it does not describe "
+            "the separate Crew executor's permissions. Request a listed tool through a JSON "
+            "decision rather than attempting native execution. Only available_tools may be "
+            "requested; missing tools and policy or approval denials remain binding. "
             "arguments_tree is a list of key/value entries. JSON objects inside values are "
             "represented as {entries: [key/value entries]}; arrays stay arrays and scalar values "
             "stay scalars. Do not serialize arguments or argument values as JSON strings. "

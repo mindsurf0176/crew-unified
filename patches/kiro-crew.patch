@@ -52,6 +52,27 @@ index 5c3b8d0a..a112404e 100644
 +individual keys under the config lock; null removes a mapping. Plaintext values
 +and arbitrary environment names are refused. Only the host inference broker
 +resolves these references. The runtime child retains the normal credential mask.
+diff --git a/docs/system-specs/modules/crew-mode.md b/docs/system-specs/modules/crew-mode.md
+index 6b0e98dd..41fd3ef7 100644
+--- a/docs/system-specs/modules/crew-mode.md
++++ b/docs/system-specs/modules/crew-mode.md
+@@ -6087,3 +6087,16 @@ say) renders as markdown under its title (`website/src/components/MarkdownWidget
+ and keeps the artifact identity every widget has: the title links to the artifact
+ page and the star pins it, through the same `useWidgetArtifact` hook the HTML frame
+ uses (`website/src/components/WidgetArtifact.tsx`; see [artifacts](artifacts.md)).
++
++
++### Worker provider inheritance from Unified Conductor sessions
++
++A local `session_create`/ledger-dispatch template worker of a Unified Conductor
++inherits the admitted parent's backend/model/effort unless the call explicitly
++selects another value. The inherited route is stored on the child and persisted
++at birth, rather than falling back to `agent.acp_backend` or a stale Bot-profile
++worker pin. Explicit member selections retain their own profiles; a different
++explicit backend is not given the parent's provider-qualified model. See
++[subagent: Unified parent defaults](subagent.md#unified-parent-defaults-for-conductor-session-workers)
++for the refusal and provider-default effort semantics. This routing change adds
++no tool, approval or memory grants.
 diff --git a/docs/system-specs/modules/providers.md b/docs/system-specs/modules/providers.md
 index fa7e7707..ee6f93d4 100644
 --- a/docs/system-specs/modules/providers.md
@@ -111,7 +132,7 @@ index fa7e7707..ee6f93d4 100644
 +`auth-store-staging/unified-sessions` store. Runtime and tool processes never get
 +write access to that directory. Standalone local storage is a separate explicit mode.
 diff --git a/docs/system-specs/modules/subagent.md b/docs/system-specs/modules/subagent.md
-index 5d4be4df..b15a662f 100644
+index 5d4be4df..7fbf1bb6 100644
 --- a/docs/system-specs/modules/subagent.md
 +++ b/docs/system-specs/modules/subagent.md
 @@ -4195,6 +4195,14 @@ Response semantics:
@@ -129,6 +150,29 @@ index 5d4be4df..b15a662f 100644
  Exposed via `kirocrew-core` MCP server. Unlike fire-and-forget `spawn_run`,
  `spawn_sub_agents` is **blocking**: it spawns one or more sub-agents in
  parallel, waits until all of them finish, then returns their collected
+@@ -5486,3 +5494,22 @@ runs, through the two halves above. The boundary is not re-derived per surface:
+ because it rides the release, the dashboard, a channel command and the idle sweep
+ all inherit it without a call of their own, and no backend is named anywhere in
+ it. `session.md` lists the sites and the two exemptions.
++
++### Unified parent defaults for Conductor session workers
++
++`session_create` (also the create stage of local ledger dispatch) resolves the
++verified caller's live provider, or its stored/member-aware route when cold.
++For a Unified caller opening a template worker, omitted backend/model/effort
++inherit that parent's current selection before Bot-profile worker defaults.
++The child records the backend pick and model/effort in its birth metadata, so
++its first turn and restore use the same provider route. A selected member still
++uses its own profile; an explicit child argument wins. An explicitly different
++backend receives neither the parent's Unified model nor its effort. A different
++explicit model without an effort starts with provider-default effort rather
++than the previous model's level. Inheriting an unavailable parent model refuses
++creation instead of silently dropping to the global model. Existing agent,
++workspace, memory-delegation, worker-kit and approval gates remain in force.
++
++An empty parent effort suppresses Bot-profile effort inheritance. As on other
++sessions, an empty slot effort follows the ordinary host default-resolution
++path; it is not a new force-automatic override over a nonempty global default.
 diff --git a/scripts/check_harness_parity.py b/scripts/check_harness_parity.py
 index 51dce918..f12c83cf 100644
 --- a/scripts/check_harness_parity.py
@@ -1929,6 +1973,204 @@ index b893c096..2d39fc49 100644
              side_session_kwargs["side_read_only"] = True
          elif goose_side:
              # goose reads no kiro agent spec either. Its launch starts the side
+diff --git a/src/kiro_crew/dashboard/session_control_parts/session_create.py b/src/kiro_crew/dashboard/session_control_parts/session_create.py
+index 7ae3c214..fcebc2ec 100644
+--- a/src/kiro_crew/dashboard/session_control_parts/session_create.py
++++ b/src/kiro_crew/dashboard/session_control_parts/session_create.py
+@@ -64,6 +64,8 @@ from kiro_crew.dashboard.session_control_parts.crew_filing import (
+ )
+ from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
+     _inherited_pin_foreign_to_child,
++    _model_pin_refusal,
++    _unified_parent_defaults,
+ )
+ from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
+ from kiro_crew.dashboard.session_control_parts.target_authorization import (
+@@ -198,7 +200,14 @@ async def create_session(
+     levels ``session_set_model`` takes; any other value is refused
+     ``effort_rejected`` before anything is allocated.
+ 
+-    Either one left EMPTY takes the matching explicit pin from the crewmate
++    A template worker dispatched by a Unified parent first inherits that
++    parent's backend and selected model/effort, unless explicitly overridden on
++    the call. A selected member keeps its own profile. A different explicit
++    backend never receives the parent's provider-qualified model. These parent
++    defaults persist at birth; a rejected parent model refuses creation instead
++    of silently dropping to a different provider's default.
++
++    Otherwise, either one left EMPTY takes the matching explicit pin from the crewmate
+     that is dispatching: the caller's member record
+     (:func:`_dispatching_crewmate`) supplies its ``worker_model`` /
+     ``worker_reasoning_effort`` when set, else its explicit ``model`` /
+@@ -677,7 +686,40 @@ async def create_session(
+     model_from_worker_pin = False
+     effort_is_crewmates_own = False
+     child_is_crewmate = bool(agent.strip()) and bindings.selection_kind == "member"
+-    if (not model.strip() or not reasoning_effort) and not child_is_crewmate:
++    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
++
++    try:
++        parent_defaults = (
++            None if child_is_crewmate else _unified_parent_defaults(state, caller_slot, cfg)
++        )
++    except CrewmateHarnessUnavailable as exc:
++        raise SessionControlError(str(exc), code=exc.code, status=409) from None
++    model_from_parent = False
++    if parent_defaults is not None:
++        if backend is None:
++            from kiro_crew.acp_backends import selectable_backend_values
++
++            if "unified" not in selectable_backend_values():
++                raise SessionControlError(
++                    "the parent's harness is no longer allowed", code="unknown_backend"
++                )
++            backend = "unified"
++            inherited_fields.append("backend")
++        if backend == "unified":
++            parent_model, parent_effort = parent_defaults
++            same_model = not model.strip() or model.strip() == parent_model
++            if not model.strip():
++                model = parent_model
++                model_from_parent = True
++                inherited_fields.append("model")
++            if reasoning_effort is None:
++                reasoning_effort = parent_effort if same_model else ""
++                inherited_fields.append("reasoning_effort")
++    if (
++        parent_defaults is None
++        and (not model.strip() or not reasoning_effort)
++        and not child_is_crewmate
++    ):
+         crewmate = _dispatching_crewmate(cfg, caller_execution)
+         if crewmate is not None:
+             worker_model, worker_effort = worker_session_defaults(crewmate)
+@@ -738,7 +780,7 @@ async def create_session(
+         if backend_reason is not None:
+             raise SessionControlError(backend_reason, code="capability_harness_unsupported")
+     model_reason = _model_pin_refusal(model_name, child_backend) if model_name else None
+-    if model_reason is None and "model" in inherited_fields:
++    if model_reason is None and "model" in inherited_fields and not model_from_parent:
+         model_reason = _inherited_pin_foreign_to_child(
+             model_name,
+             cfg,
+@@ -748,7 +790,7 @@ async def create_session(
+             crew=crew,
+         )
+     if model_reason is not None:
+-        if "model" not in inherited_fields:
++        if "model" not in inherited_fields or model_from_parent:
+             raise SessionControlError(model_reason, code="model_rejected")
+         inherited_fields.remove("model")
+         inherited_model_dropped = model_name
+@@ -1672,30 +1714,6 @@ async def create_session(
+     }
+ 
+ 
+-def _model_pin_refusal(model_name: str, backend: str) -> str | None:
+-    """Why ``model_name`` may not be pinned on a new session, or ``None`` to allow it.
+-
+-    The same guard the dashboard's model picker runs (``_model_rejected_reason``),
+-    against *backend*, the harness the child runs on, so an id the picker would
+-    refuse is refused here too. Length and charset are bounded
+-    HERE, not left to the MCP schema: ``SESSION_CREATE_SCHEMA`` runs only in
+-    ``mcp_dashboard``, and the HTTP route forwards the body's model string as-is,
+-    so without this bound an internal-secret caller could persist, broadcast and
+-    audit-log an arbitrarily long or arbitrarily shaped value. A credential-shaped
+-    id is refused without being echoed: the reason is stored and broadcast.
+-    """
+-    if len(model_name) > MAX_SHORT_STRING or not _MODEL_NAME_RE.fullmatch(model_name):
+-        return "model id is too long or contains characters outside the model-id charset"
+-    # Never persist or broadcast a value the security scrubber classifies.
+-    if refuses(model_name, redact):
+-        return "model id looks like a credential and was refused"
+-    # circular import: chat_handlers imports session_control lazily, and this
+-    # module is imported by the dashboard package before chat_handlers loads.
+-    from kiro_crew.dashboard.chat_handlers import _model_rejected_reason
+-
+-    return _model_rejected_reason(model_name, backend or "")
+-
+-
+ def _dispatching_crewmate(
+     cfg: KiroCrewConfig, caller_execution: ExecutionContext | None
+ ) -> KiroCrewAgentConfig | None:
+diff --git a/src/kiro_crew/dashboard/session_control_parts/session_create_pins.py b/src/kiro_crew/dashboard/session_control_parts/session_create_pins.py
+index 9d3876d3..30b65441 100644
+--- a/src/kiro_crew/dashboard/session_control_parts/session_create_pins.py
++++ b/src/kiro_crew/dashboard/session_control_parts/session_create_pins.py
+@@ -10,6 +10,8 @@ from kiro_crew import model_scope
+ from kiro_crew.agent_sdk.capabilities import capabilities_for
+ from kiro_crew.config.loader import KiroCrewConfig
+ from kiro_crew.config.sections import DEFAULT_MODEL
++from kiro_crew.security import redact, refuses
++from kiro_crew.validation import _MODEL_NAME_RE, MAX_SHORT_STRING
+ 
+ 
+ def _inherited_pin_foreign_to_child(
+@@ -70,3 +72,64 @@ def _inherited_pin_foreign_to_child(
+     if not model_scope.pin_applies(model_name, child_namespace):
+         return "the Bot's model pin is not served by the harness the worker runs on"
+     return None
++
++
++def _unified_parent_defaults(state, slot, cfg: KiroCrewConfig) -> tuple[str, str] | None:
++    """Read dispatch defaults only from this gateway's resolved parent session.
++
++    A live provider is authoritative over a stale slot pick. A cold parent uses
++    the same member-aware selection gate as its next allocation. Nothing in the
++    calling tool's arguments can nominate the parent or manufacture its route.
++    """
++    from kiro_crew.agent_sdk.backends import ACP_BACKEND_UNIFIED, backend_from_stored
++    from kiro_crew.agent_sdk.drivers.acp import provider_label, provider_label_for_backend
++    from kiro_crew.crewmate_harness import crewmate_backend_pin
++    from kiro_crew.dashboard.chat_utils import slot_history_key
++    from kiro_crew.members import select_provider_backend, session_backend_pick
++
++    key = slot_history_key(slot)
++    provider = state.sessions.get_provider(key)
++    if provider is not None:
++        if provider_label(provider) != provider_label_for_backend(ACP_BACKEND_UNIFIED):
++            return None
++    else:
++        picked = backend_from_stored(slot.backend) if slot.backend else session_backend_pick(key)
++        backend = (
++            picked
++            if picked is not None
++            else select_provider_backend(
++                key,
++                cfg.agent.member_acp_backend,
++                cfg.agent.acp_backend,
++                crew_backend=crewmate_backend_pin(cfg, key),
++            )
++        )
++        if backend != ACP_BACKEND_UNIFIED:
++            return None
++    model = slot.model or (getattr(provider, "served_model", "") if provider else "")
++    model = model or slot.served_model or cfg.agent.model
++    return model, slot.reasoning_effort
++
++
++def _model_pin_refusal(model_name: str, backend: str) -> str | None:
++    """Why ``model_name`` may not be pinned on a new session, or ``None`` to allow it.
++
++    The same guard the dashboard's model picker runs (``_model_rejected_reason``),
++    against *backend*, the harness the child runs on, so an id the picker would
++    refuse is refused here too. Length and charset are bounded
++    HERE, not left to the MCP schema: ``SESSION_CREATE_SCHEMA`` runs only in
++    ``mcp_dashboard``, and the HTTP route forwards the body's model string as-is,
++    so without this bound an internal-secret caller could persist, broadcast and
++    audit-log an arbitrarily long or arbitrarily shaped value. A credential-shaped
++    id is refused without being echoed: the reason is stored and broadcast.
++    """
++    if len(model_name) > MAX_SHORT_STRING or not _MODEL_NAME_RE.fullmatch(model_name):
++        return "model id is too long or contains characters outside the model-id charset"
++    # Never persist or broadcast a value the security scrubber classifies.
++    if refuses(model_name, redact):
++        return "model id looks like a credential and was refused"
++    # circular import: chat_handlers imports session_control lazily, and this
++    # module is imported by the dashboard package before chat_handlers loads.
++    from kiro_crew.dashboard.chat_handlers import _model_rejected_reason
++
++    return _model_rejected_reason(model_name, backend or "")
 diff --git a/src/kiro_crew/docs/secrets-vault.md b/src/kiro_crew/docs/secrets-vault.md
 index 36bd0dbf..27d778e8 100644
 --- a/src/kiro_crew/docs/secrets-vault.md
@@ -1944,6 +2186,19 @@ index 36bd0dbf..27d778e8 100644
 +broker in the gateway; they are not exported to agent tools. Configure explicit
 +API model choices in `agent.unified_models` and select them while retaining the
 +same Kiro agent definition. Login model routes use their provider's CLI login.
+diff --git a/src/kiro_crew/mcp_dashboard_session_runs.py b/src/kiro_crew/mcp_dashboard_session_runs.py
+index e9a564e2..1f02f6e5 100644
+--- a/src/kiro_crew/mcp_dashboard_session_runs.py
++++ b/src/kiro_crew/mcp_dashboard_session_runs.py
+@@ -209,7 +209,7 @@ def _render_session_summary(resp: dict[str, Any]) -> str:
+ #: supplied. They are copied into the child's own slot when it is created, as a
+ #: per-session pick, so a later profile edit does not reach a child already open;
+ #: the note says "copied" so the reply does not read as a live link to the profile.
+-_PROFILE_COPY_NOTE = "copied from your Bot profile at creation"
++_PROFILE_COPY_NOTE = "copied session defaults at creation"
+ 
+ 
+ class _Created(NamedTuple):
 diff --git a/src/kiro_crew/mcp_tools/spawn_parts/schemas.py b/src/kiro_crew/mcp_tools/spawn_parts/schemas.py
 index e5f0a263..e9ba38d5 100644
 --- a/src/kiro_crew/mcp_tools/spawn_parts/schemas.py
@@ -5502,6 +5757,167 @@ index a1e773e3..8a447803 100644
          cleaned = validate_tool_args({"agents": agents}, SPAWN_SUB_AGENTS_SCHEMA)
          step = spawn_sub_agents("spawn_sub_agents", cleaned)
          assert isinstance(step, _SubAgentsStep)
+diff --git a/test/test_session_create_unified_parent.py b/test/test_session_create_unified_parent.py
+new file mode 100644
+index 00000000..c322cf0a
+--- /dev/null
++++ b/test/test_session_create_unified_parent.py
+@@ -0,0 +1,155 @@
++"""Dispatched template workers retain the admitted Unified parent's route."""
++
++from __future__ import annotations
++
++import asyncio
++from types import SimpleNamespace
++
++import pytest
++from chat_test_helpers import _make_state
++from session_control_helpers import (  # noqa: F401
++    _agent_resolves,
++    _enabled_fixture,
++    _fresh_create_budget,
++    _fresh_stop_windows,
++    _key,
++    _slot,
++)
++
++from kiro_crew import members
++from kiro_crew.dashboard import session_control as sc
++from kiro_crew.dashboard.chat_utils import slot_history_key
++from kiro_crew.providers.acp import AcpProvider
++
++MODEL = "antigravity-oauth/gemini-3.8-flash-low"
++
++
++def parent(tmp_path, monkeypatch, *, live=True, effort="high"):
++    from kiro_crew import acp_backends
++
++    monkeypatch.setattr(
++        acp_backends, "selectable_backend_values", lambda: ["", "unified", "claude"]
++    )
++    state = _make_state(tmp_path)
++    caller = _slot(state, "chat-parent")
++    caller.backend = "unified"
++    caller.model = MODEL
++    caller.reasoning_effort = effort
++    if live:
++        provider = AcpProvider.__new__(AcpProvider)
++        provider._client = SimpleNamespace(backend="unified", _resolved_model_id=MODEL)
++        state.sessions.get_provider.side_effect = lambda key: (
++            provider if key == _key(caller) else None
++        )
++    monkeypatch.setattr(
++        sc,
++        "_dispatching_crewmate",
++        lambda *_: SimpleNamespace(worker_model="old-profile-model", worker_reasoning_effort="max"),
++    )
++    return state, caller
++
++
++def create(state, caller, **kw):
++    return asyncio.run(sc.create_session(state, caller_session_key=_key(caller), **kw))
++
++
++@pytest.mark.parametrize("live", [True, False])
++def test_worker_retains_parent_route_and_birth_metadata_not_profile(tmp_path, monkeypatch, live):
++    state, caller = parent(tmp_path, monkeypatch, live=live)
++    judged = []
++    monkeypatch.setattr(
++        sc, "_model_pin_refusal", lambda model, backend: judged.append((model, backend))
++    )
++    result = create(state, caller)
++    child = state.get_slot(result["target"])
++    assert (child.backend, child.model, child.reasoning_effort) == ("unified", MODEL, "high")
++    assert judged == [(MODEL, "unified")]
++    assert members.session_backend_pick(_key(child)) == "unified"
++    metadata = state.conversation_log.get_metadata(slot_history_key(child))
++    assert tuple(metadata[x] for x in ("backend", "model", "reasoning_effort")) == (
++        "unified",
++        MODEL,
++        "high",
++    )
++    assert set(result["inherited"]) == {"backend", "model", "reasoning_effort"}
++
++
++def test_explicit_other_backend_does_not_inherit_foreign_model_or_profile(tmp_path, monkeypatch):
++    state, caller = parent(tmp_path, monkeypatch)
++    result = create(
++        state, caller, backend="claude", model="chosen-child-model", reasoning_effort="low"
++    )
++    child = state.get_slot(result["target"])
++    assert (child.backend, child.model, child.reasoning_effort) == (
++        "claude",
++        "chosen-child-model",
++        "low",
++    )
++    result = create(state, caller, backend="")
++    child = state.get_slot(result["target"])
++    assert child.backend == "kiro" and child.model == "" and child.reasoning_effort == ""
++
++
++def test_explicit_child_model_and_effort_remain_authoritative(tmp_path, monkeypatch):
++    state, caller = parent(tmp_path, monkeypatch)
++    result = create(state, caller, model="codex-login/selected", reasoning_effort="low")
++    child = state.get_slot(result["target"])
++    assert (child.backend, child.model, child.reasoning_effort) == (
++        "unified",
++        "codex-login/selected",
++        "low",
++    )
++    result = create(state, caller, model="codex-login/different")
++    child = state.get_slot(result["target"])
++    assert child.reasoning_effort == "", "the old model's effort must not ride a different model"
++
++
++def test_automatic_parent_does_not_acquire_profile_effort(tmp_path, monkeypatch):
++    state, caller = parent(tmp_path, monkeypatch, effort="")
++    result = create(state, caller)
++    assert state.get_slot(result["target"]).reasoning_effort == ""
++
++
++def test_live_nonunified_parent_outranks_stale_unified_slot_pick(tmp_path, monkeypatch):
++    state, caller = parent(tmp_path, monkeypatch)
++    provider = AcpProvider.__new__(AcpProvider)
++    provider._client = SimpleNamespace(backend="claude")
++    state.sessions.get_provider.return_value = provider
++    state.sessions.get_provider.side_effect = None
++    monkeypatch.setattr(sc, "_dispatching_crewmate", lambda *_: None)
++    result = create(state, caller)
++    assert "backend" not in result and "model" not in result
++
++
++def test_rejected_parent_model_is_not_silently_dropped_to_a_default(tmp_path, monkeypatch):
++    state, caller = parent(tmp_path, monkeypatch)
++    monkeypatch.setattr(sc, "_model_pin_refusal", lambda *_: "model no longer available")
++    before = state.live_slot_count()
++    with pytest.raises(sc.SessionControlError) as error:
++        create(state, caller)
++    assert error.value.code == "model_rejected" and state.live_slot_count() == before
++
++
++@pytest.mark.parametrize("live", [True, False])
++def test_withdrawn_unified_policy_refuses_instead_of_kiro_fallback(tmp_path, monkeypatch, live):
++    from kiro_crew import acp_backends
++
++    state, caller = parent(tmp_path, monkeypatch, live=live)
++    monkeypatch.setattr(acp_backends, "selectable_backend_values", lambda: [""])
++    with pytest.raises(sc.SessionControlError) as error:
++        create(state, caller)
++    assert error.value.code == "unknown_backend"
++
++
++def test_cold_parent_on_configured_unified_keeps_session_model(tmp_path, monkeypatch):
++    from kiro_crew.config.loader import KiroCrewConfig
++
++    state, caller = parent(tmp_path, monkeypatch, live=False)
++    caller.backend = ""
++    cfg = KiroCrewConfig.load()
++    cfg.agent.acp_backend = "unified"
++    cfg.agent.model = "auto"
++    monkeypatch.setattr(KiroCrewConfig, "load", lambda: cfg)
++    result = create(state, caller)
++    child = state.get_slot(result["target"])
++    assert (child.backend, child.model, child.reasoning_effort) == ("unified", MODEL, "high")
 diff --git a/test/test_spawn_sub_agents_pins.py b/test/test_spawn_sub_agents_pins.py
 new file mode 100644
 index 00000000..869c3392

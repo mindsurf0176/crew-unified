@@ -16,6 +16,8 @@ See [Windows setup and limits](windows.md).
 | JSON/Markdown agent + declared resources | Yes | Runtime tests, isolated host fixtures |
 | Native tools + MCP policy and approvals | Yes | Runtime/host tests; maintainer live Core and local-context calls |
 | Command hooks and lifecycle events | Supported forms | Runtime/host tests; not every Kiro hook type |
+| Conductor template-worker connection inheritance | Yes | Trusted parent backend/model/effort persisted at creation; explicit child choices preserved; host regression tests |
+| Inference sandbox / Crew executor distinction | Yes | Actual executor mode described without changing sandbox or read-only enforcement |
 | Read-only Side Chat ceiling | Yes | Runtime/host regression tests |
 | Compact, steer, cancel, model switch | Yes | Protocol tests and isolated host fixtures |
 | Host-owned saved sessions | Product hardening | Must pass broker binding/isolation tests and isolated host checks |

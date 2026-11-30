@@ -309,10 +309,21 @@ async def test_codex_only_uses_verified_empty_tool_policy_build(monkeypatch, tmp
     action = await p.make_provider("codex-login").generate(MESSAGES, TOOLS, model="auto", cwd="/workspace")
     assert action.tool == "@crew/read"
     argv, env = calls[0]
+    assert argv[argv.index("--sandbox") + 1] == "read-only"
     assert argv[0] == str(executable)
     assert all(arg in argv for arg in ["--kiro-inference-only", "--ignore-user-config", "--ignore-rules", "--ephemeral"])
     assert env["KIRO_CODEX_INFERENCE_ONLY"] == "1"
     assert 'features.hooks=false' in argv and 'features.plugins=false' in argv and 'web_search="disabled"' in argv
+
+
+def test_codex_prompt_distinguishes_transport_sandbox_without_granting_tools():
+    prompt = json.loads(p._login_prompt(MESSAGES, TOOLS, "/workspace", structured=True))
+    assert "CLI read-only sandbox isolates this inference process" in prompt["instruction"]
+    assert "separate Crew executor's permissions" in prompt["instruction"]
+    assert "missing tools and policy or approval denials remain binding" in prompt["instruction"]
+    assert prompt["available_tools"] == p._tools(TOOLS)
+    assert prompt["working_directory"] == "/workspace"
+    assert json.loads(p._login_prompt(MESSAGES, [], "/workspace", structured=True))["available_tools"] == []
 
 
 @pytest.mark.parametrize("kind", ["command_execution", "file_change", "mcp_tool_call", "web_search", "unknown"])
