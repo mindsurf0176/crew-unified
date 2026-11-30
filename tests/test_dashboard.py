@@ -549,3 +549,20 @@ def test_owner_confirmation_api_preserves_explicit_consent_and_hides_nonce(serve
     assert request(server, '/api/confirmations/resolve', payload=payload)[0] == 200
     thread.join(timeout=5)
     assert outcome == [True] and not list_pending(home)
+
+
+def test_google_test_badge_expires_when_login_changes(tmp_path, monkeypatch):
+    from kiro_unified.google_oauth import GoogleOAuthManager
+    from kiro_unified.activity import result_record
+    app = Dashboard(tmp_path / 'home', bridge=Bridge())
+    app.store.save({'route': 'antigravity-oauth', 'model': 'gemini-3-test'}, app.bridge.save_key)
+    connection = app.store.read()['connections'][0]
+    record = result_record('antigravity-oauth', 'gemini-3-test', code='ok', latency_ms=1,
+                           identifier=connection['id'], kind='connection_test', auth_binding='a'*64)
+    app.activity.append(record)
+    monkeypatch.setattr(GoogleOAuthManager, 'credential_binding', lambda self: 'a'*64)
+    assert app.state()['connections'][0]['live_status'] == 'live_verified'
+    monkeypatch.setattr(GoogleOAuthManager, 'credential_binding', lambda self: 'b'*64)
+    assert app.state()['connections'][0]['live_status'] == 'live_unverified'
+    monkeypatch.setattr(GoogleOAuthManager, 'credential_binding', lambda self: None)
+    assert app.state()['connections'][0]['latest_test'] is None

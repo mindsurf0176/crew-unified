@@ -38,3 +38,9 @@ field-preserving rollback, native image inputs, additional bounded hooks, explic
 owner confirmation, connection probes and private metadata-only request activity.
 Antigravity subscription inference is blocked until a complete inference-only
 interface is verified; SDK API billing is never substituted for that login.
+
+
+Alpha 0.1.0a5 adds `cru`, separate Google OAuth, an explicitly experimental
+direct transport, and login-generation isolation. The official CLI's limitation
+above still applies. Direct OAuth login succeeded locally, but the service
+returned no project after setup; live inference remains a release gate.

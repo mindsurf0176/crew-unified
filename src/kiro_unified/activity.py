@@ -15,7 +15,7 @@ from .private_storage import private_directory, read_private, write_private, cre
 
 MAX_RECORDS = 200
 MAX_BYTES = 262144
-ROUTES = {'codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api'}
+ROUTES = {'codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api', 'antigravity-oauth'}
 # Diagnostic receipts do not register a selectable/inference-enabled connection.
 ROUTES.add('antigravity-login')
 MESSAGES = {
@@ -23,12 +23,14 @@ MESSAGES = {
     'auth_required': 'Sign in with the official CLI or configure a valid API credential, then test again.',
     'account_disabled': 'Service access is disabled for this account. Use the provider\'s official support or appeal process before retrying.',
     'organization_denied': 'Your organization does not allow this model connection. Check account policy or select an authorized connection.',
+    'context_limit': 'The conversation exceeds the model context limit. Compact the Crew session before retrying.',
     'quota_exceeded': 'The provider refused the request because of quota or a rate limit. Check your account limits and retry later.',
     'model_unavailable': 'The selected model is unavailable to this account. Check the exact model ID and entitlement.',
     'cli_incompatible': 'The installed CLI does not provide the required inference-only contract. Update or prepare the documented adapter.',
     'network_error': 'The provider could not be reached. Check connectivity and the provider service, then retry.',
     'timeout': 'The bounded connection test timed out. Check the provider or retry later.',
     'setup_required': 'The required provider CLI, credential or patched Crew environment is not configured.',
+    'project_required': 'This account has no configured project for this connection. Set an existing authorized project explicitly; no project is created automatically.',
     'invalid_response': 'The model did not return a valid common-runtime response. Verify model compatibility.',
     'provider_error': 'The provider request failed. Check sign-in, account access and model compatibility.',
 }
@@ -88,15 +90,17 @@ def usage_values(value) -> dict | None:
 
 
 def result_record(route: str, model: str, *, code: str, latency_ms: int | None, usage=None,
-                  identifier: str | None = None, kind: str = 'inference') -> dict:
+                  identifier: str | None = None, kind: str = 'inference', auth_binding: str | None = None) -> dict:
     if route not in ROUTES or code not in MESSAGES or kind not in {'inference', 'connection_test'}:
         raise ValueError('Invalid activity metadata.')
     if identifier is not None and (not isinstance(identifier, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,64}', identifier)):
         raise ValueError('Invalid connection identifier.')
+    if auth_binding is not None and (not isinstance(auth_binding, str) or not re.fullmatch(r'[a-f0-9]{64}', auth_binding)):
+        raise ValueError('Invalid authentication generation.')
     return {'record_id': str(uuid.uuid4()), 'id': identifier, 'kind': kind, 'route': route,
             'model': safe_model(model), 'status': 'success' if code == 'ok' else 'error',
             'code': code, 'message': MESSAGES[code], 'latency_ms': None if latency_ms is None else max(0, min(int(latency_ms), 86400000)),
-            'usage': usage_values(usage), 'checked_at': datetime.now(timezone.utc).isoformat()}
+            'usage': usage_values(usage), 'auth_binding': auth_binding, 'checked_at': datetime.now(timezone.utc).isoformat()}
 
 
 class ActivityStore:
@@ -159,7 +163,7 @@ class ActivityStore:
                 raise ValueError('Activity metadata is invalid.')
             normalized = result_record(value.get('route'), value.get('model'), code=value.get('code'),
                                        latency_ms=value.get('latency_ms', 0), usage=value.get('usage'),
-                                       identifier=value.get('id'), kind=value.get('kind', 'inference'))
+                                       identifier=value.get('id'), kind=value.get('kind', 'inference'), auth_binding=value.get('auth_binding'))
             stamp = value.get('checked_at')
             try:
                 datetime.fromisoformat(stamp)
@@ -174,7 +178,7 @@ class ActivityStore:
         # Normalize everything through the public allowlist, including caller data.
         clean = result_record(record.get('route'), record.get('model'), code=record.get('code'),
                               latency_ms=record.get('latency_ms', 0), usage=record.get('usage'),
-                              identifier=record.get('id'), kind=record.get('kind', 'inference'))
+                              identifier=record.get('id'), kind=record.get('kind', 'inference'), auth_binding=record.get('auth_binding'))
         with self._locked():
             records = [clean, *self._read()][:MAX_RECORDS]
             raw = json.dumps(records, ensure_ascii=True, allow_nan=False).encode()

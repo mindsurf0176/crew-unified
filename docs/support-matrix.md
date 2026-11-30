@@ -20,6 +20,7 @@ See [Windows setup and limits](windows.md).
 | Image input | API3, Codex and Claude login | Native transport tests; fresh pinned Codex live color-image acceptance |
 | Named permission policies | Explicit private catalog | Trusted host expansion; unknown opaque KAS presets refused |
 | Agent / confirmation hooks | Yes | Bounded same-policy nested Engine; owner-authenticated one-shot approval queue |
+| Direct Google OAuth | Experimental | Separate Crew login + bounded HTTP transport; entitlement remains unverified |
 | Automatic isolated source installation | Yes | Real install/removal, OS preflight and fresh gateway Codex file-read conversation |
 | Signed desktop installation / complete Windows host | Not certified | Isolated source installer; Windows uses WSL2 with mandatory sandbox preflight |
 

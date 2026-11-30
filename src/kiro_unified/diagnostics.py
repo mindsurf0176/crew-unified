@@ -45,8 +45,43 @@ def _manifest(binary: Path) -> dict:
         return {"identity": "invalid_manifest", "manifest_present": True, "ready": False}
 
 
-def provider_status(item: dict) -> dict:
+def direct_oauth_status(home: Path | None = None) -> dict:
+    """Inspect only Crew-owned local status; never invoke login or inference."""
+    home = Path(home) if home is not None else Path(os.environ.get('KIROCREW_HOME', str(Path.home() / '.kiro/crew')))
+    try:
+        from .google_oauth import GoogleOAuthManager
+        value = GoogleOAuthManager(home).status()
+        # A status helper is never a channel for arbitrary credential metadata.
+        configured = value.get('configured') is True
+        client = value.get('client_configured') is True
+        auth = value.get('auth_status')
+        if auth not in {'not_signed_in', 'expired', 'stored'}:
+            auth = 'not_signed_in'
+        code = value.get('code')
+        if code not in {'setup_required', 'auth_required', 'configured'}:
+            code = 'setup_required'
+        source = value.get('registration_source')
+        if source not in {'opencodex-compatibility-preset', 'custom-client', 'environment'}:
+            source = 'unknown'
+    except (ImportError, OSError, ValueError, TypeError, AttributeError):
+        configured, client, auth, code = False, False, 'not_signed_in', 'setup_required'
+        source = 'unknown'
+    return {'configured': configured, 'client_configured': client, 'auth_status': auth, 'code': code,
+            'registration_source': source,
+            'credential_store': 'crew-owned', 'entitlement': 'unverified', 'policy_status': 'unverified',
+            'network_requests': False}
+
+
+def provider_status(item: dict, *, home: Path | None = None) -> dict:
     result = {"route": item["route"], "ready": False, "readiness": "unconfigured", "live_status": "live_unverified"}
+    if item['route'] == 'antigravity-oauth':
+        local = direct_oauth_status(home)
+        result.update(local, ready=local['configured'] and local['client_configured'] and local['auth_status'] == 'stored',
+                      readiness='configured' if local['configured'] else 'unconfigured',
+                      experimental=True, consumer_subscription_supported=False, consumer_policy_supported=False,
+                      login_command='crew-unified antigravity login',
+                      note='Separate Crew OAuth credentials only. The default uses the public OpenCodex compatibility client registration; you can configure your own desktop client. This preset does not imply Google approval. Local configuration does not verify model entitlement or permitted service use; consumer subscription support is not established.')
+        return result
     if item["key_env"]:
         result["key_present"] = any(bool(os.environ.get(name, "").strip()) for name in item["key_env"])
         result.update(ready=result["key_present"], readiness="configured" if result["key_present"] else "unconfigured",
@@ -107,9 +142,9 @@ def crew_status() -> dict:
         return {"installed": False, "unified_registration_detected": False, "host_connection": "unverified"}
 
 
-def doctor(route: str | None = None) -> dict:
+def doctor(route: str | None = None, *, home: Path | None = None) -> dict:
     selected, model = parse_route(route) if route else (None, None)
-    statuses = [provider_status(item) for item in PROVIDERS if selected is None or item["route"] == selected]
+    statuses = [provider_status(item, home=home) for item in PROVIDERS if selected is None or item["route"] == selected]
     return {"schema": 1, "selected_route": selected, "model": model,
             "providers": statuses, "crew": crew_status(),
             "platform": {"system": platform.system(), "read_only_hook_sandbox_supported": platform.system() == "Darwin" and Path("/usr/bin/sandbox-exec").is_file()},

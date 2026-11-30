@@ -1,74 +1,87 @@
-# Antigravity account connections
+# Direct Google OAuth connection (experimental)
 
-Antigravity App/CLI sign-in is separate from legacy Gemini CLI OAuth and from an
-API-key Gemini connection. Crew Unified never exports a subscription token or
-silently substitutes paid API inference for that login.
-
-The installed official `agy 1.4.6` CLI can list available models through its
-existing login. The read-only catalog check returned Gemini 4 Hydrogen, Gemini
-3.8 Flash, Claude and GPT-OSS slugs. That proves catalog access only; no model
-request, account tier or full Crew integration was verified by this check.
+`antigravity-oauth/<gemini-model-id>` uses a separate Crew Google login and direct
+HTTP inference. It does not run the official CLI, import OpenCodex/IDE credentials,
+rotate accounts or silently switch to Gemini API billing. Crew's common runtime
+retains tools, policy, hooks, approvals and session state.
 
 ```sh
-python -m kiro_unified.antigravity
-python -m kiro_unified.antigravity --models
+cru login
+cru status
+cru antigravity setup
+cru models
+cru dashboard
 ```
 
-The first command probes only local CLI version. `--models` explicitly requests
-the official model catalog, prints valid model slugs and omits raw identity,
-authentication URLs and error output. Both keep `ready: false` while the required
-inference-only boundary is unverified.
+`crew-unified` is the equivalent long command. `cru login --no-browser` prints a
+Google authorization link for manual opening **on the same machine**. Login waits
+at most ten minutes. Old authorization links expire when their waiting command
+ends. Finish both Google sign-in and app consent; browser sign-in alone does not
+create a Crew credential. A successful callback says `Sign-in received` and the
+CLI status then shows the Google-verified account email. Never paste a callback
+URL, authorization code or token into a support chat.
 
-## Consumer subscription policy
+## Public compatibility registration
 
-The [official FAQ](https://antigravity.google/docs/faq/) states that consumer
-plans do not support third-party coding-agent wrappers, including wrapping the
-CLI's headless mode. This product does not activate a subscription provider route.
-Official API connections remain separate and require their own explicit setup;
-no token extraction, IDE impersonation, account rotation or API fallback is used.
+The default named compatibility preset uses the public installed-app OAuth client
+metadata observed in [OpenCodex](https://github.com/lidge-jun/opencodex/blob/5c350d013261e84fd1b2d965c5b08976a8b7da24/src/oauth/google-antigravity.ts).
+Its MIT license is preserved under `third_party/opencodex`. These identify Google's
+registered Antigravity desktop app, not a user's credentials and not Google
+approval of Crew. Google consent screens therefore name **Google Antigravity**;
+Crew is an unofficial compatibility integration. Google may show an application
+origin/security warning. Review that warning yourself; this product does not
+suppress it or impersonate an IDE in HTTP headers.
 
-Model catalogs and ACP session creation do not establish inference access. A
-service-disabled warning returned as assistant text must be treated as a failed
-request, even when the protocol reports an ordinary end-of-turn. Activity can
-record the fixed `account_disabled` diagnostic without registering a selectable
-provider or retaining the warning body. Unknown latency/usage remains unknown.
+PKCE, per-attempt state, an exact loopback callback and the expected Google issuer
+are verified. Google userinfo verifies the selected email. Only Crew-owned tokens
+are refreshed, under a process lock, in
+`KIROCREW_HOME/auth-store-staging/crew-unified-google`. Tokens never enter browser
+storage, model prompts or command arguments. Later registration/logout changes
+invalidate an in-flight sign-in instead of being overwritten by it. Model requests
+and cached projects are bound to one login generation; switching accounts also
+invalidates prior connection-test badges. Unknown
+latency/usage is not invented.
 
-## Technical isolation findings
+For an independently registered desktop app, configure its downloaded JSON:
 
-The subsequently inspected CLI 1.5.20 exposes ACP session metadata named
-`disableBuiltInTools`. Static analysis found that the selected custom-agent path
-sets a code-search disable flag; this is not proof of a complete empty native
-registry. The metadata can be ignored when no custom agent is selected. Likewise,
-`--settings` does not provide independent hook/MCP/plugin exclusion. These flags
-must not be advertised as a verified inference-only transport.
+```sh
+cru antigravity configure --client-config /path/to/desktop-client.json
+cru login
+```
 
-## Earlier CLI and SDK investigation
+Only Google's fixed OAuth endpoints are accepted. Existing public client metadata
+can also be explicitly overridden with `CREW_UNIFIED_GOOGLE_CLIENT_ID` and
+`CREW_UNIFIED_GOOGLE_CLIENT_SECRET`; host runtime spawn scrubs the secret variable.
 
-The [official CLI headless interface](https://antigravity.google/docs/cli/headless)
-uses cached credentials and can return structured JSON. Its installed flags do
-not offer this project's complete empty-tool, no-hook and no-MCP ceiling.
-Plan mode, a natural-language instruction or an approval policy does not remove
-native read tools. Custom agent `tools: []` is not enough to establish global
-hook/plugin/MCP isolation: [CLI configuration](https://antigravity.google/docs/settings/)
-loads hooks and servers from independent global files.
+## Model requests
 
-The [SDK tools API](https://antigravity.google/docs/sdk/tools) can explicitly
-filter tools. However, the documented programmatic authentication modes and the
-reviewed [SDK source](https://github.com/google-antigravity/antigravity-sdk-python/blob/97c5c53d0741c601ea8c2401497cad3b5ee8dc98/google/antigravity/connections/local/local_connection_config.py)
-configure Gemini API or Vertex endpoints. Its model converter rejects unknown
-endpoint types. This is not a verified path for the user's signed-in personal
-subscription, despite the general unified-sign-in description on the
-[authentication page](https://antigravity.google/docs/install/).
+The broker queries an existing Code Assist project and sends bounded requests to
+fixed Google endpoints. If none exists, the explicit `cru antigravity setup`
+command can enroll the returned default `free-tier` or `standard-tier` service
+and wait up to 120 seconds. Normal model/catalog requests never enroll an account.
+Setup makes no Billing API call and never selects an unreturned or paid tier.
+No request follows redirects, retries a suspended account, selects a different
+account or reuses another app's credentials. Direct model function calls are parsed into
+validated common-runtime Actions; provider code has no executor/approval callback.
 
-A final read-only isolation check ran `agy models` with a fresh private HOME
-and XDG config/data/cache directories, no API-key variables, closed stdin and
-a disabled browser command. It exited with code 1 and returned no usable model
-catalog. Normal-home catalog access therefore does not establish that credentials
-remain usable after isolating all global customizations. No inference or
-credential migration was attempted.
+Select a Gemini ID returned by `cru models`; `auto` and third-party model IDs are
+refused. Image input uses the common validated representation. Reasoning-effort
+overrides are explicitly refused until their direct transport contract is verified.
+A model list or normal end-of-turn does not prove a successful model response:
+service-disabled warnings are failures, including a fixed `account_disabled`
+activity receipt. Missing existing projects return `project_required`.
 
-Any future adapter needs explicit provider support for this use, a documented
-subscription-authenticated inference-only interface, complete tool/hook/MCP
-exclusion and real request/cancellation proof.
-Until then, detection/catalog checks are available and subscription inference
-refuses before sending a prompt. Explicit Gemini API connections remain separate.
+## Provider support and verification limits
+
+The [official FAQ](https://antigravity.google/docs/faq/) says consumer plans do not
+support third-party coding-agent wrappers or third-party access with the login.
+The experimental transport does not remove those restrictions or establish a
+user's entitlement. Separate Gemini API connections require explicit setup and
+are never selected as a fallback.
+
+Synthetic tests cover OAuth callbacks (including Google's issuer parameter),
+state/PKCE/identity checks, token refresh and concurrent registration/logout,
+request/response bounds, images, function decisions, cancellation and sanitized
+account errors. Live login/inference evidence is recorded separately in
+[verification](verification.md). Signed-in model catalogs, source tests and
+successful package builds alone do not certify live model access.

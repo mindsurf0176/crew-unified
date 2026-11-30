@@ -127,3 +127,29 @@ usage remain unknown. A diagnostic receipt cannot register a provider route.
 CLI 1.5.20's ACP metadata is not a verified complete native-tool ceiling, and the
 official consumer-plan wrapper policy is documented separately. The local suite
 passes 392 tests with 10 Windows-specific cases excluded after these changes.
+
+
+## Separate Google OAuth alpha 0.1.0a5
+
+Crew now owns its separate Google OAuth credential store. The default compatibility
+registration uses public installed-app metadata attributed to OpenCodex. The
+loopback callback validates Google's optional issuer as well as PKCE/state.
+Atomic login-generation snapshots bind tokens, project cache writes and connection
+test results to the same account. A custom dashboard home is used for its tests.
+
+Local verification passed 522 tests, with 10 native Windows cases excluded.
+Wheel/sdist builds, separate wheel installation and the installed `cru` entrypoint
+passed. Public source and artifact checks passed. Browser screenshots at 1440/390
+show the separate-login diagnostics using a synthetic account and isolated home;
+they do not establish live Google model access.
+
+One real separate Google login completed and verified the selected email.
+`loadCodeAssist` returned no project. Explicit default standard-tier onboarding
+returned `done: true` with an empty project object. No model inference was sent,
+no account was rotated and no Billing API was called. The route remains
+experimental and live model access unverified.
+
+Codex event handling now distinguishes completed decisions, terminal failures,
+recoverable earlier notifications and forbidden native tools. Synthetic cases
+cover error classification without storing remote error text. The original
+reported live failure was not reproduced; these tests do not prove its cause.

@@ -304,6 +304,65 @@ def host_harness(monkeypatch, state_api, tmp_path):
     return module_from_patch('synthetic_unified_harness', 'src/kiro_crew/acp/harness/unified.py').UnifiedHarness(), home
 
 
+def test_oauth_client_secret_stays_in_host_not_runtime_env(host_harness):
+    harness, _ = host_harness
+    env = {'CREW_UNIFIED_GOOGLE_CLIENT_SECRET': 'SYNTHETIC-ONLY',
+           'OPENAI_API_KEY': 'SYNTHETIC-ONLY', 'GOOGLE_API_KEY': 'SYNTHETIC-ONLY',
+           'CREW_UNIFIED_GOOGLE_CLIENT_ID': 'public-registration', 'PATH': 'safe'}
+    harness.apply_spawn_env(env)
+    assert env == {'CREW_UNIFIED_GOOGLE_CLIENT_ID': 'public-registration', 'PATH': 'safe',
+                   'KIRO_UNIFIED_REQUIRE_BROKER': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
+
+
+def test_oauth_state_roundtrip_uses_explicit_host_selected_gemini_model(state_api, tmp_path):
+    state = trusted(tmp_path)
+    state['model'] = 'antigravity-oauth/gemini-3.8-flash-low'
+    value = state_api.validated_state(snapshot(state), SID, state)
+    assert value['model'] == state['model']
+    assert state_api.validated_state(value, SID, state, loading=True)['model'] == state['model']
+
+
+@pytest.mark.parametrize('native', ['auto', 'claude-sonnet-4', 'gpt-5', 'models/gemini-2.5-pro'])
+def test_oauth_saved_state_refuses_non_gemini_or_implicit_models(state_api, tmp_path, native):
+    state = trusted(tmp_path)
+    state['model'] = 'antigravity-oauth/' + native
+    with pytest.raises(ValueError):
+        state_api.validated_state(snapshot(state), SID, state)
+
+
+@pytest.mark.asyncio
+async def test_oauth_host_inference_returns_decision_without_tool_executor(monkeypatch, tmp_path):
+    from kiro_unified import providers
+    module = module_from_patch('synthetic_oauth_inference', 'src/kiro_crew/acp/unified_inference.py')
+    monkeypatch.setattr(module, '_credentials', lambda: pytest.fail('Separate OAuth must not read API-key Vault entries'))
+    calls = []
+    class SyntheticProvider:
+        async def generate(self, messages, tools, **kwargs):
+            calls.append((messages, tools, kwargs))
+            return providers.Action(text='Synthetic decision only')
+    def factory(route, *, credentials):
+        assert route == 'antigravity-oauth' and credentials == {}
+        return SyntheticProvider()
+    monkeypatch.setattr(providers, 'make_provider', factory)
+    model = 'antigravity-oauth/gemini-3.8-flash-low'
+    payload = {'model': model, 'cwd': str(tmp_path),
+               'messages': [{'role': 'user', 'content': 'synthetic'}], 'tools': []}
+    result = await module.infer(payload, model=model, cwd=str(tmp_path))
+    assert result['text'] == 'Synthetic decision only' and len(calls) == 1
+    assert calls[0][2] == {'model': 'gemini-3.8-flash-low', 'cwd': str(tmp_path)}
+
+
+@pytest.mark.asyncio
+async def test_oauth_host_rejects_implicit_model_before_credentials(monkeypatch, tmp_path):
+    module = module_from_patch('synthetic_oauth_bad_model', 'src/kiro_crew/acp/unified_inference.py')
+    monkeypatch.setattr(module, '_credentials', lambda: pytest.fail('Credentials must not be resolved'))
+    model = 'antigravity-oauth/auto'
+    payload = {'model': model, 'cwd': str(tmp_path),
+               'messages': [{'role': 'user', 'content': 'synthetic'}], 'tools': []}
+    with pytest.raises(ValueError):
+        await module.infer(payload, model=model, cwd=str(tmp_path))
+
+
 @pytest.mark.asyncio
 async def test_host_early_save_then_eviction_and_explicit_side_restore(host_harness, tmp_path):
     harness, home = host_harness

@@ -1,6 +1,7 @@
 """Loopback-only dashboard HTTP server with same-origin, write-only secret input."""
 from __future__ import annotations
 import argparse
+import asyncio
 import errno
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +11,7 @@ import mimetypes
 import os
 from pathlib import Path
 import secrets
+import shlex
 from socketserver import TCPServer
 import subprocess
 import sys
@@ -25,14 +27,31 @@ from .dashboard_store import DashboardStore, write_private
 
 REPOSITORY = 'https://github.com/mindsurf0176/crew-unified'
 MAX_BODY = 32768
-LOGIN_COMMANDS = {'codex-login': 'codex login', 'claude-login': 'claude auth login', 'gemini-login': 'gemini'}
+LOGIN_COMMANDS = {'codex-login': 'codex login', 'claude-login': 'claude auth login', 'gemini-login': 'gemini',
+                  'antigravity-oauth': 'cru login'}
 
 
-def open_login(route: str) -> dict:
+def open_login(route: str, *, home: Path | None = None) -> dict:
     command = LOGIN_COMMANDS.get(route)
     if not command:
         raise ValueError('Choose an official CLI login route.')
     opened = False
+    if route == 'antigravity-oauth':
+        argv = [sys.executable, '-I', '-m', 'kiro_unified.cli', 'antigravity', 'login']
+        if home is not None:
+            argv.extend(['--home', str(home)])
+        command = shlex.join(argv)
+        if sys.platform == 'darwin':
+            subprocess.run(['/usr/bin/osascript', '-e', 'tell application "Terminal" to activate',
+                            '-e', 'tell application "Terminal" to do script ' + json.dumps(command)],
+                           check=True, capture_output=True, timeout=10)
+            opened = True
+        elif sys.platform == 'win32':
+            subprocess.Popen(argv, creationflags=0x00000010, close_fds=True)
+            opened = True
+            command = ''  # The direct argv launch needs no shell representation.
+        return {'opened': opened, 'command': command,
+                'note': 'Complete the separate Crew Google sign-in. Opening this flow does not verify model access; existing CLI accounts remain separate.'}
     if sys.platform == 'darwin':
         # Only fixed, product-owned command strings enter the AppleScript.
         subprocess.run(['/usr/bin/osascript', '-e', 'tell application "Terminal" to activate',
@@ -55,10 +74,10 @@ class Dashboard:
         self.store = DashboardStore(home)
         self.bridge = bridge or CrewBridge(home)
         self.activity = ActivityStore(home)
-        self.login = login or open_login
+        self.login = login or (lambda route: open_login(route, home=self.home))
         if diagnostics is None:
             from .diagnostics import doctor
-            diagnostics = doctor
+            diagnostics = lambda: doctor(home=self.home)
         self.diagnose = diagnostics
         self.assets = assets or files('kiro_unified').joinpath('web')
         self.csrf = secrets.token_urlsafe(32)
@@ -74,20 +93,31 @@ class Dashboard:
         activity = self.activity.snapshot()
         latest = {}
         by_id = {c['id']: c for c in profile['connections']}
+        from .google_oauth import GoogleOAuthManager, OAuthError
+        try:
+            google_binding = GoogleOAuthManager(self.home).credential_binding()
+        except (OAuthError, OSError, ValueError):
+            google_binding = None
         for record in activity['records']:
             connection = by_id.get(record['id'])
             if (record['kind'] == 'connection_test' and connection and record['id'] not in latest
                     and record['route'] == connection['route'] and record['model'] == connection['model']
+                    and (record['route'] != 'antigravity-oauth' or google_binding is not None and record.get('auth_binding') == google_binding)
                     and record['checked_at'] >= connection.get('updated_at', '')):
                 latest[record['id']] = record
         connections = [{key: c[key] for key in ('id', 'route', 'model', 'label')} |
                        {'key_present': bool(c.get('vault_ref')), 'selected': c['id'] == profile.get('selected_id'),
                         'live_status': ('live_verified' if latest[c['id']]['status'] == 'success' else 'live_failed') if c['id'] in latest else 'live_unverified',
                         'latest_test': latest.get(c['id'])} for c in profile['connections']]
+        from .antigravity import direct_status
+        try:
+            google_oauth = direct_status(self.home)
+        except (OSError, ValueError):
+            google_oauth = {'authenticated': False, 'code': 'setup_required', 'live_status': 'live_unverified'}
         return {'version': __version__, 'repository_url': REPOSITORY, 'providers': list(PROVIDERS),
                 'selected_model': selected['route'] + '/' + selected['model'] if selected else None,
                 'connections': connections, 'crew': self.bridge.status(), 'diagnostics': self.diagnostics,
-                'activity': activity['summary']}
+                'activity': activity['summary'], 'google_oauth': google_oauth}
 
     def post(self, path: str, payload: dict) -> dict:
         # Explicit hook decisions must remain responsive during a model test.
@@ -127,8 +157,14 @@ class Dashboard:
                     self.activity.append(result)
                 return result
             if path == '/api/antigravity/models' and not payload:
-                from .antigravity import available_models
-                return available_models()
+                from .antigravity import direct_available_models
+                from .google_oauth import OAuthError
+                from .providers import ProviderError
+                try:
+                    return asyncio.run(direct_available_models(self.home))
+                except (OAuthError, ProviderError) as error:
+                    return {'models': [], 'catalog_access': 'unverified', 'code': error.code,
+                            'note': str(error), 'inference_requests': 0}
             if path == '/api/diagnostics/run' and not payload:
                 self.diagnostics = self.diagnose()
                 return self.diagnostics

@@ -33,15 +33,24 @@ async def run_connection_test(profile: dict, *, credentials=None, home: Path | N
     """One fixed no-tool inference, with all output/errors replaced by safe metadata."""
     from .providers import make_provider
     route, model = validate_connection(profile)
-    started, code, usage = time.monotonic(), 'ok', None
+    started, code, usage, auth_binding = time.monotonic(), 'ok', None, None
     try:
-        provider = (provider_factory or make_provider)(route, credentials=credentials)
+        if route == 'antigravity-oauth' and provider_factory is None:
+            from .google_oauth import GoogleOAuthManager
+            from .antigravity_provider import AntigravityProvider
+            manager = GoogleOAuthManager(home)
+            auth_binding = (await manager.credential_snapshot())['binding']
+            provider = AntigravityProvider(manager)
+        else:
+            provider = (provider_factory or make_provider)(route, credentials=credentials)
         if isinstance(provider, ObservedProvider):
             provider.record_activity = False  # Store the final probe verdict exactly once below.
         with tempfile.TemporaryDirectory(prefix='crew-connection-test-', dir=os.environ.get('KIRO_UNIFIED_SCRATCH')) as work:
             async with asyncio.timeout(timeout):
                 action = await provider.generate(TEST_MESSAGES, [], model=model, cwd=work)
             usage = getattr(provider, 'latest_usage', None)
+            if auth_binding is not None:
+                await manager.validate_snapshot(auth_binding)
             if getattr(action, 'tool', None) or not isinstance(getattr(action, 'text', None), str) or not action.text.strip():
                 code = 'invalid_response'
     except asyncio.CancelledError:
@@ -49,7 +58,7 @@ async def run_connection_test(profile: dict, *, credentials=None, home: Path | N
     except Exception as error:
         code = classify_error(error)
     result = result_record(route, model, code=code, latency_ms=round((time.monotonic() - started) * 1000),
-                           usage=usage, identifier=profile.get('id'), kind='connection_test')
+                           usage=usage, identifier=profile.get('id'), kind='connection_test', auth_binding=auth_binding)
     if home is not None:
         try:
             ActivityStore(home).append(result)

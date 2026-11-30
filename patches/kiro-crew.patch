@@ -1,8 +1,8 @@
 diff --git a/docs/system-specs/modules/acp-client.md b/docs/system-specs/modules/acp-client.md
-index 3824bf4..ddbf23c 100644
+index 3824bf4..ee7cfd7 100644
 --- a/docs/system-specs/modules/acp-client.md
 +++ b/docs/system-specs/modules/acp-client.md
-@@ -6316,3 +6316,28 @@ On a backend in `ACP_BACKENDS_COMPACTION_SUMMARY` (claude) a `completed` event's
+@@ -6316,3 +6316,31 @@ On a backend in `ACP_BACKENDS_COMPACTION_SUMMARY` (claude) a `completed` event's
  title is the compaction's summary, the text the compaction card folds
  (`acp/compaction_summary.py`; claude-code-provider, *A compaction's summary*);
  elsewhere it stays empty.
@@ -14,7 +14,10 @@ index 3824bf4..ddbf23c 100644
 +projection, cwd-selected model catalog and an immutable side read-only ceiling.
 +`_kiro_unified/infer` and `_kiro_unified/hook` are bounded, session-bound host
 +requests. The gateway resolves provider credentials and runs trusted spec hooks;
-+the sandboxed runtime never receives API secrets. Model ids are checked against
++the sandboxed runtime never receives API secrets or
++`CREW_UNIFIED_GOOGLE_CLIENT_SECRET`. The experimental `antigravity-oauth` route
++uses an explicit Gemini model and runs its credentialed HTTP requests only in
++the host; providers receive no tool executor. Model ids are checked against
 +the session's last advertised selection, and native provider ids retain slashes.
 +`_kiro_unified/cancel` interrupts outstanding broker tasks without waiting behind
 +inference. Permission provenance uses the runtime's fixed builtin registry or
@@ -50,10 +53,10 @@ index 5c3b8d0..a112404 100644
 +and arbitrary environment names are refused. Only the host inference broker
 +resolves these references. The runtime child retains the normal credential mask.
 diff --git a/docs/system-specs/modules/providers.md b/docs/system-specs/modules/providers.md
-index fa7e770..97b2fa2 100644
+index fa7e770..ee6f93d 100644
 --- a/docs/system-specs/modules/providers.md
 +++ b/docs/system-specs/modules/providers.md
-@@ -1790,3 +1790,49 @@ keeps the stub mounted on opencode only while its deny rule is in force; goose,
+@@ -1790,3 +1790,53 @@ keeps the stub mounted on opencode only while its deny rule is in force; goose,
  copilot, deepseek and strands withhold a narrowed server whole, the stub
  included. A spec-described work-ledger entry, an unbound or foreign stub, and
  every other identity-bound server stay withheld.
@@ -64,7 +67,11 @@ index fa7e770..97b2fa2 100644
 +`KIRO_UNIFIED_BIN`. Its mirror carries the consumed Kiro spec and session-mounted
 +Crew gateway stubs. Provider selection lives in route/model ids, independently
 +of the agent settings: `codex-login/auto`, `claude-login/auto`,
-+`gemini-login/auto`, `openai-api/<id>`, `anthropic-api/<id>` and `gemini-api/<id>`.
++`gemini-login/auto`, `openai-api/<id>`, `anthropic-api/<id>`, `gemini-api/<id>`
++and experimental `antigravity-oauth/<gemini-id>` (an explicit Gemini model only).
++The OAuth route uses separately consented Crew credentials and does not import
++another client's account tokens. Its public compatibility registration does not
++establish Google approval, account entitlement or consumer-plan support.
 +Additional choices are configured through `agent.unified_models`. Unsupported
 +inline permission grammars fail explicitly. Every tool reaches Crew approval;
 +spec autoApprove does not suppress governance or audit. Login transports still
@@ -210,7 +217,7 @@ index 2a28749..6f6a0a9 100644
      def host_answered_methods(self) -> tuple[str, ...]:
 diff --git a/src/kiro_crew/acp/harness/unified.py b/src/kiro_crew/acp/harness/unified.py
 new file mode 100644
-index 0000000..bee05bb
+index 0000000..a307504
 --- /dev/null
 +++ b/src/kiro_crew/acp/harness/unified.py
 @@ -0,0 +1,358 @@
@@ -331,7 +338,7 @@ index 0000000..bee05bb
 +        # Only the host broker consumes inference credentials. Neither the runtime
 +        # nor the tools and hooks it starts need a provider secret.
 +        for name in tuple(env):
-+            if name.endswith("_API_KEY") or name in ("KIRO_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"):
++            if name.endswith("_API_KEY") or name in ("KIRO_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "CREW_UNIFIED_GOOGLE_CLIENT_SECRET"):
 +                env.pop(name, None)
 +        env["KIRO_UNIFIED_REQUIRE_BROKER"] = "1"
 +        env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -732,10 +739,10 @@ index c452be2..2aa19c3 100644
      ACP_BACKEND_CODEX: PROVIDER_LABEL_CODEX,
 diff --git a/src/kiro_crew/acp/unified_inference.py b/src/kiro_crew/acp/unified_inference.py
 new file mode 100644
-index 0000000..c207eaa
+index 0000000..04b50ad
 --- /dev/null
 +++ b/src/kiro_crew/acp/unified_inference.py
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,95 @@
 +"""Bounded, inference-only host requests from a registered common-runtime session."""
 +
 +from __future__ import annotations
@@ -776,15 +783,20 @@ index 0000000..c207eaa
 +        "openai-api",
 +        "anthropic-api",
 +        "gemini-api",
++        "antigravity-oauth",
 +    }:
 +        raise ValueError("Select a supported inference route and model.")
++    if route == "antigravity-oauth":
++        from kiro_unified.catalog import parse_route
++        parse_route(model)
 +    # This package is installed in the gateway environment. It returns an Action;
 +    # no provider is handed a tool executor or the host's approval callback.
 +    import asyncio
 +
 +    from kiro_unified.providers import make_provider
 +
-+    credentials = await asyncio.to_thread(_credentials)
++    # Separate OAuth never reads unrelated API-key Vault entries.
++    credentials = {} if route == "antigravity-oauth" else await asyncio.to_thread(_credentials)
 +    action = await make_provider(route, credentials=credentials).generate(
 +        messages, tools, model=provider_model, cwd=cwd, **({"effort": effort} if effort else {})
 +    )
@@ -902,10 +914,10 @@ index 0000000..a3ea1cc
 +    return event
 diff --git a/src/kiro_crew/acp/unified_state.py b/src/kiro_crew/acp/unified_state.py
 new file mode 100644
-index 0000000..75a26ab
+index 0000000..cb9feb0
 --- /dev/null
 +++ b/src/kiro_crew/acp/unified_state.py
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,245 @@
 +"""Host-owned persistence for the unified ACP runtime (Apache-2.0)."""
 +from __future__ import annotations
 +
@@ -922,7 +934,7 @@ index 0000000..75a26ab
 +LOAD_METHOD = '_kiro_unified/state/load'
 +STATE_METHODS = (SAVE_METHOD, LOAD_METHOD)
 +LOGIN_MODELS = {'codex-login/auto', 'claude-login/auto', 'gemini-login/auto'}
-+ROUTES = {'codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api'}
++ROUTES = {'codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api', 'antigravity-oauth'}
 +
 +
 +def session_uuid(value: Any) -> str:
@@ -997,6 +1009,9 @@ index 0000000..75a26ab
 +    route, sep, native = model.partition('/')
 +    if not sep or route not in ROUTES or not native:
 +        raise ValueError('Saved unified model route is invalid.')
++    if route == 'antigravity-oauth':
++        from kiro_unified.catalog import parse_route
++        parse_route(model)
 +    if loading:
 +        allowed = LOGIN_MODELS | {trusted['model']} | set(trusted.get('models', []))
 +        if model not in allowed:
@@ -1160,6 +1175,45 @@ index d210a82..36a6203 100644
      ACP_BACKENDS_ACP_RUNTIME,
      ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
      ACP_BACKENDS_CHAT_RUNTIME_SHARING,
+diff --git a/src/kiro_crew/agent.py b/src/kiro_crew/agent.py
+index e09c1d6..92fabf8 100644
+--- a/src/kiro_crew/agent.py
++++ b/src/kiro_crew/agent.py
+@@ -278,6 +278,7 @@ from kiro_crew.config.paths import (
+     ambient_agents_dir,
+     isolated_agents_dir,
+     kiro_agents_dir,
++    kiro_home,
+     shared_kiro_agents_writable,
+ )
+ from kiro_crew.env import (
+@@ -602,7 +603,9 @@ class SharedAgentHomeRefused(OSError):
+     """
+ 
+ 
+-_KIRO_MCP_JSON = Path.home() / ".kiro" / "settings" / "mcp.json"
++# Match the explicitly selected agent home: isolated instances must not
++# silently import the operator's machine-wide MCP registry.
++_KIRO_MCP_JSON = kiro_home() / "settings" / "mcp.json"
+ # Well-known Claude Code global MCP config. The core does not read this at
+ # rebuild/discovery/apply time (OSS is Kiro-only); a companion contributes it as
+ # a scope via the extra_mcp_scopes() CPP seam. Retained as the canonical path
+diff --git a/src/kiro_crew/agent_materialization/mcp_sources.py b/src/kiro_crew/agent_materialization/mcp_sources.py
+index 92c014d..affb48a 100644
+--- a/src/kiro_crew/agent_materialization/mcp_sources.py
++++ b/src/kiro_crew/agent_materialization/mcp_sources.py
+@@ -455,7 +455,10 @@ def merge_mcp_sources(config: dict) -> McpSources:
+             # @ref if it ever lands there.
+             config.setdefault("tools", []).append(f"@{_app_srv}")
+ 
+-    shared_mcp = user_json.load_mcp_servers(agent_mod._KIRO_MCP_JSON)
++    # Explicit source reuse is read-only: the private agent/write-home stays
++    # pinned to KIRO_HOME, and Unified masks both source registry files.
++    from kiro_unified.mcp_registry import global_registry_source
++    shared_mcp = user_json.load_mcp_servers(global_registry_source(agent_mod._KIRO_MCP_JSON))
+     for name, spec in shared_mcp.items():
+         if isinstance(spec, dict) and name not in managed_names:
+             # Copy so config never aliases the source dict — a later update()
 diff --git a/src/kiro_crew/agent_sdk/backends.py b/src/kiro_crew/agent_sdk/backends.py
 index adbdd8f..00270ec 100644
 --- a/src/kiro_crew/agent_sdk/backends.py
@@ -1929,7 +1983,7 @@ index 99b1292..eb0e4e7 100644
          reason=(
 diff --git a/src/kiro_crew/providers/mirrors/unified.py b/src/kiro_crew/providers/mirrors/unified.py
 new file mode 100644
-index 0000000..11457b9
+index 0000000..2f1a514
 --- /dev/null
 +++ b/src/kiro_crew/providers/mirrors/unified.py
 @@ -0,0 +1,93 @@
@@ -4609,10 +4663,10 @@ index 2209136..be36c61 100644
      assert f"{launch.binary} not found" in message
 diff --git a/test/test_acp_unified.py b/test/test_acp_unified.py
 new file mode 100644
-index 0000000..d4fc5fc
+index 0000000..5ee5bb8
 --- /dev/null
 +++ b/test/test_acp_unified.py
-@@ -0,0 +1,571 @@
+@@ -0,0 +1,572 @@
 +"""Common-runtime host contract, with no provider or external process calls."""
 +
 +import asyncio
@@ -4646,7 +4700,8 @@ index 0000000..d4fc5fc
 +
 +
 +def test_provider_credentials_are_absent_from_the_tool_runtime():
-+    env = {"OPENAI_API_KEY": "synthetic", "GEMINI_API_KEY": "synthetic", "PATH": "safe"}
++    env = {"OPENAI_API_KEY": "synthetic", "GEMINI_API_KEY": "synthetic",
++           "CREW_UNIFIED_GOOGLE_CLIENT_SECRET": "synthetic", "PATH": "safe"}
 +    UnifiedHarness().apply_spawn_env(env)
 +    assert env == {
 +        "PATH": "safe",
@@ -5368,7 +5423,7 @@ index 03ee57b..8d9a544 100644
          "crewmate_harness_legacy": "I Bot girano su {{harness}}, impostato da agent.member_acp_backend in config.json. Questa impostazione prevale sull’harness scelto qui.",
          "crewmate_harness_fallback": "I Bot non possono girare su {{settings}}, quindi girano su {{harness}}. Ogni Bot può fissare il proprio harness nelle sue impostazioni.",
 diff --git a/website/src/i18n/locales/ja.json b/website/src/i18n/locales/ja.json
-index f72af26..e952413 100644
+index f72af26..e9524137 100644
 --- a/website/src/i18n/locales/ja.json
 +++ b/website/src/i18n/locales/ja.json
 @@ -15228,6 +15228,7 @@
@@ -5473,40 +5528,3 @@ index 20eb938..71b3a89 100644
    it('shows the backend label in sans font, with the id as a mono hint', () => {
      render(<ModelDropdownList
        models={[{ name: 'opus', displayName: 'Opus 5.5', description: '' }]}
-diff --git a/src/kiro_crew/agent.py b/src/kiro_crew/agent.py
---- a/src/kiro_crew/agent.py
-+++ b/src/kiro_crew/agent.py
-@@ -278,6 +278,7 @@ from kiro_crew.config.paths import (
-     ambient_agents_dir,
-     isolated_agents_dir,
-     kiro_agents_dir,
-+    kiro_home,
-     shared_kiro_agents_writable,
- )
- from kiro_crew.env import (
-@@ -602,7 +603,9 @@ class SharedAgentHomeRefused(OSError):
-     """
- 
- 
--_KIRO_MCP_JSON = Path.home() / ".kiro" / "settings" / "mcp.json"
-+# Match the explicitly selected agent home: isolated instances must not
-+# silently import the operator's machine-wide MCP registry.
-+_KIRO_MCP_JSON = kiro_home() / "settings" / "mcp.json"
- # Well-known Claude Code global MCP config. The core does not read this at
- # rebuild/discovery/apply time (OSS is Kiro-only); a companion contributes it as
- # a scope via the extra_mcp_scopes() CPP seam. Retained as the canonical path
-diff --git a/src/kiro_crew/agent_materialization/mcp_sources.py b/src/kiro_crew/agent_materialization/mcp_sources.py
---- a/src/kiro_crew/agent_materialization/mcp_sources.py
-+++ b/src/kiro_crew/agent_materialization/mcp_sources.py
-@@ -455,7 +455,10 @@ def merge_mcp_sources(config: dict) -> McpSources:
-             # @ref if it ever lands there.
-             config.setdefault("tools", []).append(f"@{_app_srv}")
- 
--    shared_mcp = user_json.load_mcp_servers(agent_mod._KIRO_MCP_JSON)
-+    # Explicit source reuse is read-only: the private agent/write-home stays
-+    # pinned to KIRO_HOME, and Unified masks both source registry files.
-+    from kiro_unified.mcp_registry import global_registry_source
-+    shared_mcp = user_json.load_mcp_servers(global_registry_source(agent_mod._KIRO_MCP_JSON))
-     for name, spec in shared_mcp.items():
-         if isinstance(spec, dict) and name not in managed_names:
-             # Copy so config never aliases the source dict — a later update()

@@ -20,7 +20,7 @@ from .providers import Provider, make_provider, parse_action, supported_efforts
 from .rpc import MAX_FRAME, Peer, RpcError
 from .private_storage import private_directory, read_private, write_private
 
-ROUTES = ('codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api')
+ROUTES = ('codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api', 'antigravity-oauth')
 
 
 class BrokerProvider(Provider):
@@ -117,6 +117,12 @@ class Server:
             raise RpcError('Select provider/model, for example codex-login/auto or gemini-api/<model>.')
         if len(value) > 200 or any(ord(c) < 32 for c in value):
             raise RpcError('Invalid model identifier.')
+        if value.startswith('antigravity-oauth/'):
+            from .catalog import parse_route
+            try:
+                parse_route(value)
+            except ValueError:
+                raise RpcError('Select an explicit Gemini model ID for the independent OAuth connection.') from None
         return value
 
     def config(self, engine: Engine) -> list[dict]:

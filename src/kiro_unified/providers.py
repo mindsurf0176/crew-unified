@@ -26,9 +26,10 @@ from jsonschema import ValidationError, validate
 
 class ProviderError(RuntimeError):
     """A transport failed without exposing its credentials or provider body."""
-    def __init__(self, message: str, *, code: str = ''):
+    def __init__(self, message: str, *, code: str = '', diagnostics: dict | None = None):
         super().__init__(message)
         self.code = code
+        self.diagnostics = diagnostics or {}
 
 
 def _provider_http_error(response: httpx.Response, route: str) -> ProviderError:
@@ -443,10 +444,10 @@ async def _run_cli(argv: list[str], *, prompt: str = "", env: dict[str, str], cw
     async def exchange():
         stdout, _stderr, _ = await asyncio.gather(bounded(proc.stdout), bounded(proc.stderr), send_input())
         await proc.wait()
-        return stdout
+        return stdout, _stderr
 
     try:
-        stdout = await asyncio.wait_for(exchange(), CLI_TIMEOUT)
+        stdout, stderr = await asyncio.wait_for(exchange(), CLI_TIMEOUT)
     except BaseException as error:
         await terminate_tree(proc)
         if isinstance(error, TimeoutError):
@@ -454,6 +455,15 @@ async def _run_cli(argv: list[str], *, prompt: str = "", env: dict[str, str], cw
         raise
     await terminate_tree(proc)
     if proc.returncode:
+        if '--kiro-inference-only' in argv:
+            if not stdout.strip():
+                raise _codex_failure(stderr.decode(errors='replace'), {'exit_code': proc.returncode, 'stdout_empty': True})
+            try:
+                _assert_codex_no_native_tools(stdout.decode(errors='replace'))
+            except ProviderError as error:
+                error.diagnostics['exit_code'] = proc.returncode
+                raise error from None
+            raise _codex_failure(stderr.decode(errors='replace'), {'exit_code': proc.returncode})
         try:
             failure = json.loads(stdout)
         except (ValueError, TypeError):
@@ -484,21 +494,54 @@ def _login_action(value: Any, tools: list[dict]) -> Action:
     return parse_action({"text": value["text"], "tool": value["tool"], "arguments": arguments}, tools)
 
 
+def _codex_failure(message: object, diagnostics: dict | None = None) -> ProviderError:
+    text = message.casefold() if isinstance(message, str) else ''
+    code, advice = 'provider_error', 'Check the selected Codex connection and retry when it is available.'
+    for candidate, markers, action in [
+        ('context_limit', ('context window', 'maximum context', 'context_length_exceeded', 'too many tokens', 'input too large'), 'Compact this Crew session before retrying.'),
+        ('quota_exceeded', ('usage limit', 'quota', 'rate limit', 'rate_limit', '429'), 'Check the Codex account usage limit before retrying.'),
+        ('auth_required', ('unauthorized', 'authentication', 'token expired', 'refresh token', 'refresh_token', '401'), 'Sign in again with the official Codex CLI.'),
+        ('model_unavailable', ('model not found', 'model does not exist', 'unsupported model', 'model_not_found', 'modelnotfound', 'not supported with', 'model is not supported'), 'Choose a Codex model available to this account.'),
+        ('network_error', ('disconnected', 'websocket', 'connection', 'stream closed', 'reconnect', 'timed out'), 'Check the Codex network connection before retrying.'),
+    ]:
+        if any(marker in text for marker in markers):
+            code, advice = candidate, action
+            break
+    return ProviderError('Codex inference failed (' + code + '). ' + advice + ' No provider or API fallback was attempted.', code=code, diagnostics=diagnostics)
+
 def _assert_codex_no_native_tools(raw: str) -> None:
-    for line in raw.splitlines():
+    errors, last_completed, last_error, failed = [], -1, -1, False
+    counts = {}
+    if not raw.strip():
+        raise ProviderError('The inference-only Codex build returned no events.', code='provider_error')
+    for index, line in enumerate(raw.splitlines()):
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
             raise ProviderError("The inference-only Codex build returned an invalid event stream.") from None
-        if not isinstance(event, dict) or event.get("type") in {"error", "turn.failed"}:
-            raise ProviderError("The inference-only Codex build did not complete its decision.")
+        if not isinstance(event, dict) or not isinstance(event.get('type'), str):
+            raise ProviderError('The inference-only Codex build returned an invalid event shape.')
+        kind = event['type']
+        if kind in {'error', 'turn.failed', 'turn.completed'}:
+            counts[kind] = counts.get(kind, 0) + 1
+        if kind == 'turn.completed':
+            last_completed = index
+        if kind in {'error', 'turn.failed'}:
+            last_error = index
+            failed = failed or kind == 'turn.failed'
+            error = event.get('error') if kind == 'turn.failed' else event
+            errors.append(error.get('message') if isinstance(error, dict) else None)
         if event.get("type", "").startswith("item."):
             item = event.get("item")
             # Exec's Error item is also used for nonfatal startup warnings and
-            # model reroute notices. Fatal errors have top-level error/turn.failed.
+            # model reroute notices. Terminal failure is decided after all events.
             if not isinstance(item, dict) or item.get("type") not in {"agent_message", "reasoning", "error"}:
                 raise ProviderError("The inference-only Codex build reported a native tool item; its response was refused.")
-
+    # Codex's event processor keeps running after an Error notification. A later
+    # successful turn completion and validated decision can recover that error.
+    # Explicit turn.failed, later errors and every native tool remain refused.
+    if failed or errors and last_error > last_completed:
+        raise _codex_failure(errors[-1] if errors else None, {'event_counts': counts})
 
 class LoginProvider(Provider):
     def __init__(self, route: str):
@@ -650,6 +693,10 @@ class LoginProvider(Provider):
 
 def make_provider(route: str, *, credentials: dict[str, str] | None = None) -> Provider:
     from .activity import observe_provider
+    if route == 'antigravity-oauth':
+        from .google_oauth import GoogleOAuthManager
+        from .antigravity_provider import AntigravityProvider
+        return observe_provider(AntigravityProvider(GoogleOAuthManager()), route)
     if route in {"openai-api", "anthropic-api", "gemini-api"}:
         return observe_provider(APIProvider(route, credentials=credentials), route)
     if route in {"codex-login", "claude-login", "gemini-login"}:

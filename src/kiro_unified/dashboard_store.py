@@ -49,7 +49,7 @@ class DashboardStore:
         if not isinstance(key, str) or len(key) > 16384 or any(ord(c) < 32 for c in key):
             raise ValueError('Invalid API key value.')
         if key and not route.endswith('-api'):
-            raise ValueError('CLI login connections do not accept API keys.')
+            raise ValueError('Login connections do not accept API keys.')
         with self.lock:
             profile = self.read()
             identifier = payload.get('id') or str(uuid.uuid4())

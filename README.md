@@ -62,7 +62,14 @@ Installing this package alone does **not** add the harness to an unpatched Crew.
 Follow [the pinned Crew integration](integrations/kiro-crew/README.md) to prepare
 a separate source checkout. The signed desktop app is not replaced. The package
 keeps the `kiro-unified` ACP executable expected by that integration; the
-`crew-unified` command is the human-facing CLI.
+`cru` is the short terminal command; `crew-unified` remains available.
+
+```sh
+cru login       # separate Google OAuth browser sign-in
+cru status      # local account state; no inference
+cru models      # direct OAuth model catalog; no inference
+cru dashboard
+```
 
 ## Choose a connection
 
@@ -72,6 +79,7 @@ Keep **Agent Harness = Kiro Unified** and change the model connection.
 | --- | --- | --- |
 | `codex-login/auto` | Official Codex/ChatGPT login + patched inference-only executable | Live-tested on a maintainer installation |
 | `claude-login/auto` | Official Claude CLI login | Transport-tested; live organization restriction observed |
+| `antigravity-oauth/<gemini-model-id>` | Separate Crew Google OAuth; direct HTTP | Experimental transport; model access and consumer-plan support unverified |
 | `gemini-login/auto` | Official Gemini CLI OAuth, CLI 0.46.0 | Transport-tested; live login pending |
 | `openai-api/<model-id>` | `OPENAI_API_KEY` or Crew vault reference | Request/response tests; no public live-provider certification |
 | `anthropic-api/<model-id>` | `ANTHROPIC_API_KEY` or Crew vault reference | Request/response tests; no public live-provider certification |
@@ -101,9 +109,11 @@ confirmation-required hooks share the same policy. Unsupported Gemini CLI image
 loading and opaque KAS presets are refused explicitly. Unknown restrictive
 settings fail explicitly. See the [support matrix](docs/support-matrix.md).
 
-The current Antigravity subscription CLI can expose its signed-in model catalog,
-but a safe inference-only transport has not been verified. It is not silently
-replaced with Gemini API billing. See [Antigravity compatibility](docs/antigravity.md).
+The experimental direct Google OAuth route uses a separate Crew sign-in and the
+public compatibility registration observed in OpenCodex. It does not run `agy`,
+import another app's login, execute provider-native tools, rotate accounts or
+silently enable Gemini API billing. Google may refuse the account/client; transport
+support is not Google approval or consumer subscription entitlement. See [Antigravity compatibility](docs/antigravity.md).
 
 [Image and policy coverage](docs/parity.md) · [Connection tests and activity](docs/observability.md)
 

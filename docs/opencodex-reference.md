@@ -19,5 +19,5 @@ These are source/documentation observations, not a fresh live OpenCodex test.
 OpenCodex translates client inference protocols through a local gateway.
 Crew Unified owns one tool/policy runtime and treats model connections as
 inference-only. We adopt the product flow without copying the proxy or account
-management design. OpenCodex is MIT-licensed, but no OpenCodex source or artwork
-is included in this distribution.
+management design. OpenCodex is MIT-licensed, and its public installed-app OAuth metadata is attributed in NOTICE and
+third_party/opencodex. No OpenCodex proxy implementation or artwork is bundled.

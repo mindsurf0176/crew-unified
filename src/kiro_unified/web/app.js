@@ -124,7 +124,7 @@
     const items = limit ? connections().slice(0, limit) : connections();
     return `<div class="panel table-scroll"><table class="connection-table"><thead><tr><th scope="col">Connection</th><th scope="col" class="model-cell">Model</th><th scope="col" class="status-cell">Connection check</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${items.map((item) => {
       const check = routeCheck(item.route);
-      return `<tr><td><div class="connection-name">${logo(item.route)}<div><strong>${esc(item.label || provider(item.route).name)} ${item.selected || fullModel(item) === state.selected_model ? '<span class="inline-selected">Selected</span>' : ''}</strong><small>${esc(item.route)} · ${item.route.endsWith('-login') ? 'CLI login' : 'API key'}${item.route.endsWith('-api') && item.key_present ? ' saved' : ''}</small></div></div></td><td class="model-cell"><code>${esc(item.model)}</code></td><td class="status-cell">${item.latest_test ? badge(item.latest_test.status === 'success' ? 'Test passed' : 'Test failed', item.latest_test.status === 'success' ? 'mint' : 'amber') : check ? badge(check.ready ? 'Local checks passed' : 'Needs setup', check.ready ? 'mint' : 'amber') : badge('Not checked')}</td><td><div class="row-actions"><button class="button" data-action="test-connection" data-id="${esc(item.id)}" aria-label="Test ${esc(item.label || item.route)}">Test</button><button class="button" data-action="edit" data-id="${esc(item.id)}" aria-label="Edit ${esc(item.label || item.route)}">Edit</button>${page() === 'connections' ? `<button class="icon-button" data-action="delete" data-id="${esc(item.id)}" aria-label="Delete ${esc(item.label || item.route)}">${icon('trash')}</button>` : ''}</div></td></tr>`;
+      return `<tr><td><div class="connection-name">${logo(item.route)}<div><strong>${esc(item.label || provider(item.route).name)} ${item.selected || fullModel(item) === state.selected_model ? '<span class="inline-selected">Selected</span>' : ''}</strong><small>${esc(item.route)} · ${item.route === 'antigravity-oauth' ? 'Google OAuth' : item.route.endsWith('-login') ? 'CLI login' : 'API key'}${item.route.endsWith('-api') && item.key_present ? ' saved' : ''}</small></div></div></td><td class="model-cell"><code>${esc(item.model)}</code></td><td class="status-cell">${item.latest_test ? badge(item.latest_test.status === 'success' ? 'Test passed' : 'Test failed', item.latest_test.status === 'success' ? 'mint' : 'amber') : check ? badge(check.ready ? 'Local checks passed' : 'Needs setup', check.ready ? 'mint' : 'amber') : badge('Not checked')}</td><td><div class="row-actions"><button class="button" data-action="test-connection" data-id="${esc(item.id)}" aria-label="Test ${esc(item.label || item.route)}">Test</button><button class="button" data-action="edit" data-id="${esc(item.id)}" aria-label="Edit ${esc(item.label || item.route)}">Edit</button>${page() === 'connections' ? `<button class="icon-button" data-action="delete" data-id="${esc(item.id)}" aria-label="Delete ${esc(item.label || item.route)}">${icon('trash')}</button>` : ''}</div></td></tr>`;
     }).join('')}</tbody></table></div>`;
   }
   function overview() {
@@ -190,10 +190,10 @@
     const report = state.diagnostics;
     return heading('Diagnostics','Read-only local checks. No sign-in or paid inference runs.',`<button class="button primary run-checks" data-action="diagnose">${icon('refresh')} Run checks</button>`)+
       `<div class="notice">${icon('circle')}<div>Live auth not checked.<p>A CLI version or a saved key does not prove account access. These checks do not contact a model provider.</p></div></div>`+
-      antigravityPanel(report?.antigravity) + (report ? `<section class="panel diagnostic-list" aria-label="Local diagnostic results">${(report.providers || []).map((item) => `<div class="diagnostic-item"><span class="check-icon ${item.ready ? 'ok' : 'warn'}">${icon(item.ready ? 'check' : 'circle')}</span><div><strong>${esc(item.route)}</strong><p>${esc(item.note || 'No details returned.')}</p></div>${badge(item.ready ? 'Local checks passed' : 'Needs setup',item.ready ? 'mint' : 'amber')}</div>`).join('') || '<div class="empty-state compact"><h2>No provider results</h2><p>The local server returned no provider checks.</p></div>'}</section><details class="diagnostic-details"><summary>View full local report</summary><pre class="diagnostic-json">${esc(JSON.stringify(report,null,2))}</pre></details>` : `<div class="panel empty-state"><span class="empty-icon">${icon('diagnostics')}</span><h2>No checks run yet</h2><p>Check installed CLI compatibility, local key presence, and Crew registration. Your credentials are never displayed.</p><button class="button" data-action="diagnose">${icon('refresh')} Run local checks</button></div>`);
+      antigravityPanel(state?.google_oauth) + (report ? `<section class="panel diagnostic-list" aria-label="Local diagnostic results">${(report.providers || []).map((item) => `<div class="diagnostic-item"><span class="check-icon ${item.ready ? 'ok' : 'warn'}">${icon(item.ready ? 'check' : 'circle')}</span><div><strong>${esc(item.route)}</strong><p>${esc(item.note || 'No details returned.')}</p></div>${badge(item.ready ? 'Local checks passed' : 'Needs setup',item.ready ? 'mint' : 'amber')}</div>`).join('') || '<div class="empty-state compact"><h2>No provider results</h2><p>The local server returned no provider checks.</p></div>'}</section><details class="diagnostic-details"><summary>View full local report</summary><pre class="diagnostic-json">${esc(JSON.stringify(report,null,2))}</pre></details>` : `<div class="panel empty-state"><span class="empty-icon">${icon('diagnostics')}</span><h2>No checks run yet</h2><p>Check installed CLI compatibility, local key presence, and Crew registration. Your credentials are never displayed.</p><button class="button" data-action="diagnose">${icon('refresh')} Run local checks</button></div>`);
   }
   function antigravityPanel(check) {
-    return `<section class="panel panel-pad antigravity-panel"><div class="panel-top"><span class="panel-label">ANTIGRAVITY SUBSCRIPTION</span>${badge(check?.installed ? 'CLI detected' : 'Compatibility check required', 'amber')}</div><h2>Use your existing Google subscription</h2><p>Antigravity consumer plans do not support wrapping the CLI in third-party coding agents. This connection remains disabled. Model catalog access does not verify inference access. API billing is never enabled as a fallback.</p>${check?.version ? `<p>Installed CLI: <code>${esc(check.version)}</code></p>` : ''}<button class="button" data-action="antigravity-models">Check official model catalog</button><a class="text-link" href="https://github.com/mindsurf0176/crew-unified/blob/main/docs/antigravity.md" target="_blank" rel="noopener noreferrer">Connection limits ↗</a>${antigravityCatalog ? `<div class="catalog-result"><p>${esc(antigravityCatalog.note)}</p>${antigravityCatalog.models?.length ? `<ul>${antigravityCatalog.models.map((model) => `<li><code>${esc(model)}</code></li>`).join('')}</ul>` : '<p>No model catalog could be verified. Complete sign-in using the official Antigravity CLI.</p>'}</div>` : ''}</section>`;
+    return `<section class="panel panel-pad antigravity-panel"><div class="panel-top"><span class="panel-label">DIRECT GOOGLE OAUTH</span>${badge(check?.authenticated ? 'Signed in locally' : 'Sign-in required', check?.authenticated ? 'mint' : 'amber')}</div><h2>Keep a separate Crew Google login</h2><p>Direct OAuth and HTTP, using the public compatibility registration. Google controls service access; consumer subscription support and model access remain unverified.</p>${check?.account_email ? `<p>Signed-in account: <code>${esc(check.account_email)}</code></p>` : ''}<button class="button" data-action="antigravity-login">Open Google sign-in</button><button class="button" data-action="antigravity-models">Fetch direct model catalog</button><a class="text-link" href="https://github.com/mindsurf0176/crew-unified/blob/main/docs/antigravity.md" target="_blank" rel="noopener noreferrer">Connection details ↗</a>${antigravityCatalog ? `<div class="catalog-result"><p>${esc(antigravityCatalog.note)}</p>${antigravityCatalog.models?.length ? `<ul>${antigravityCatalog.models.map((model) => `<li><code>${esc(model)}</code></li>`).join('')}</ul>` : '<p>No usable model catalog was returned. Check the sign-in and service access result above.</p>'}</div>` : ''}</section>`;
   }
   async function pollConfirmations() {
     clearTimeout(confirmationTimer);
@@ -242,14 +242,21 @@
   async function refresh() { state = await api('/api/state'); render(); if (page() === 'activity') await loadActivity(); }
   function routeFromForm() {
     const family = form.elements.provider.value;
+    if (family === 'gemini' && form.elements.auth.value === 'oauth') return 'antigravity-oauth';
     return form.elements.auth.value === 'login' ? `${family}-login` : {codex:'openai-api',claude:'anthropic-api',gemini:'gemini-api'}[family];
   }
   function updateForm() {
+    const google = form.elements.provider.value === 'gemini';
+    $('#oauth-method').hidden = !google;
+    if (!google && form.elements.auth.value === 'oauth') form.elements.auth.value = 'login';
+    const isOAuth = google && form.elements.auth.value === 'oauth';
     const isAPI = form.elements.auth.value === 'api';
+    $('#login-heading').textContent = isOAuth ? 'Use a separate Crew Google login' : 'Use your official CLI login';
+    $('#login-copy').textContent = isOAuth ? 'Uses the public compatibility OAuth registration and a separate Crew login store. Google controls service access; no CLI account or API key is reused.' : 'Your account controls model access. Opening sign-in does not verify authentication.';
     $('#api-key-field').hidden = !isAPI;
     $('#login-guidance').hidden = isAPI;
-    $('#model-help').textContent = isAPI ? 'Enter the exact model ID available to your API account. An explicit model is required.' : 'Use auto for your CLI default, or enter a model available to your account.';
-    $('#model-id').placeholder = isAPI ? 'e.g. a model ID from your provider' : 'auto';
+    $('#model-help').textContent = isOAuth ? 'Enter an explicit Gemini ID from the direct OAuth model catalog. Auto and third-party models are not supported.' : isAPI ? 'Enter the exact model ID available to your API account. An explicit model is required.' : 'Use auto for your CLI default, or enter a model available to your account.';
+    $('#model-id').placeholder = isOAuth ? 'e.g. gemini-3.8-flash' : isAPI ? 'e.g. a model ID from your provider' : 'auto';
     $('#api-key').required = false;
     $('#key-optional').textContent = $('#connection-id').value ? 'leave blank to keep saved key' : 'optional if already configured';
     $('#login-result').hidden = true;
@@ -265,7 +272,7 @@
     if (item) {
       $('#connection-id').value = item.id;
       form.elements.provider.value = provider(item.route).family;
-      form.elements.auth.value = item.route.endsWith('-api') ? 'api' : 'login';
+      form.elements.auth.value = item.route === 'antigravity-oauth' ? 'oauth' : item.route.endsWith('-api') ? 'api' : 'login';
       $('#model-id').value = item.model;
       $('#connection-label').value = item.label || '';
     }
@@ -290,7 +297,7 @@
     const route = routeFromForm();
     const model = $('#model-id').value.trim();
     const error = $('#form-error');
-    if (route.endsWith('-api') && model === 'auto') { error.textContent = 'Enter an explicit API model ID.'; error.hidden = false; $('#model-id').focus(); return; }
+    if ((route.endsWith('-api') || route === 'antigravity-oauth') && model === 'auto') { error.textContent = 'Enter an explicit model ID for this connection.'; error.hidden = false; $('#model-id').focus(); return; }
     let payload = {route,model};
     const label = $('#connection-label').value.trim();
     if (label) payload.label = label;
@@ -343,10 +350,13 @@
     button.textContent = action === 'diagnose' ? 'Checking…' : action === 'apply' ? 'Applying…' : 'Working…';
     content.setAttribute('aria-busy','true');
     try {
-      if (action === 'antigravity-models') {
+      if (action === 'antigravity-login') {
+        const result = await api('/api/login',{route:'antigravity-oauth'});
+        notify(result.note || 'Complete Google sign-in in the opened terminal.');
+      } else if (action === 'antigravity-models') {
         antigravityCatalog = await api('/api/antigravity/models',{});
         render();
-        notify('Official catalog check finished. No model inference was sent.');
+        notify('Direct catalog check finished. No model inference was sent.');
       } else if (action === 'test-connection') {
         const result = await api('/api/connections/test',{id,confirm:true});
         activityData = null;

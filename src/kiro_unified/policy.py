@@ -471,6 +471,13 @@ class Policy:
         from .mcp_registry import agent_spec_masks, registry_masks
         protected.extend(registry_masks(home=self.home))
         protected.extend(agent_spec_masks(home=self.home))
+        active_home = os.environ.get('KIROCREW_HOME')
+        if active_home:
+            active = Path(active_home).expanduser()
+            if not active.is_absolute():
+                raise PolicyError('The Crew credential home must be absolute')
+            staging = active / 'auth-store-staging'
+            protected.extend((staging, staging.resolve()))
         for candidate in candidates:
             name = candidate.as_posix().casefold()
             if any(name == base.as_posix().casefold() or name.startswith(base.as_posix().casefold().rstrip("/") + "/") for base in protected):

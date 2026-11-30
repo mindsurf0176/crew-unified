@@ -1,6 +1,6 @@
 [project]
 name = "crew-unified"
-version = "0.1.0a4"
+version = "0.1.0a5"
 description = "One Crew policy runtime with interchangeable model connections"
 readme = "README.md"
 license = "Apache-2.0"
@@ -17,6 +17,7 @@ classifiers = [
 ]
 
 [project.scripts]
+cru = "kiro_unified.cli:main"
 crew-unified = "kiro_unified.cli:main"
 kiro-unified = "kiro_unified.server:main"
 

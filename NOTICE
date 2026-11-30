@@ -8,7 +8,10 @@ The inference-only Codex patch modifies OpenAI Codex (Apache-2.0).
 Copyright 2025 OpenAI. Upstream notices are preserved under third_party/.
 
 OpenCodex is a product-reference source for onboarding, diagnostics and reversible
-configuration. No OpenCodex code, assets or trademarks are bundled.
+configuration. The Google compatibility OAuth public client metadata is adapted
+from OpenCodex (MIT), pinned to commit 5c350d013261e84fd1b2d965c5b08976a8b7da24.
+Its license is retained under third_party/opencodex/. No OpenCodex proxy code,
+assets or trademarks are bundled; no Google endorsement is implied.
 
 The unmodified bounded command parser at src/kiro_unified/_vendor/allowed_commands.py
 is vendored from KiroCrew v0.13.1 under Apache-2.0.
