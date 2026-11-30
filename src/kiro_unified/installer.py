@@ -17,6 +17,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 import zipfile
 
@@ -383,15 +384,11 @@ def wsl_setup(*, distro: str, linux_root: str | None, model: str, install_reques
         raise InstallError('WSL Codex login requires --wsl-codex-bin for a Linux inference-only build. An API or Claude/Gemini route does not need it.')
     if os.name != 'nt':
         raise InstallError('Run setup --wsl from native Windows, or run ordinary setup inside your Linux distribution.')
-    source = Path(__file__).resolve().parents[2]
-    if not (source / 'pyproject.toml').is_file():
-        raise InstallError('WSL bootstrap currently needs a Crew Unified source checkout. Run from the checkout or install the source inside WSL directly.')
     base = ['wsl.exe', '--distribution', distro, '--exec']
     try:
         kernel = subprocess.check_output([*base, 'uname', '-r'], text=True, encoding='utf-8', timeout=30, env=tool_env())
         if not ('microsoft' in kernel.lower() and 'wsl2' in kernel.lower()):
             raise InstallError('This distribution is not running the WSL2 kernel.')
-        translated = subprocess.check_output([*base, 'wslpath', '-a', str(source)], text=True, encoding='utf-8', timeout=30, env=tool_env()).strip()
         script = '''import os,pathlib,subprocess,sys
 if sys.version_info<(3,12): raise SystemExit('Linux Python3.12+ is required')
 root=pathlib.Path(sys.argv[2]).expanduser() if sys.argv[2] else pathlib.Path.home()/'.local/share/crew-unified'
@@ -410,10 +407,20 @@ if sys.argv[4]: command += ['--codex-bin',sys.argv[4]]
 if sys.argv[5]=='1': command += ['--build-codex']
 subprocess.run(command,check=True,env=launch_env)
 '''
-        subprocess.run([*base, 'python3', '-I', '-c', script, translated, linux_root or '', model, codex_bin or '', '1' if build_codex else '0'], check=True, env=tool_env())
+        # An installed wheel is enough; Windows does not need a source checkout.
+        # Export public package files to an owner-only temporary wheel and keep
+        # it alive until the Linux bootstrap has finished installing it.
+        with tempfile.TemporaryDirectory(prefix='crew-unified-wsl-', dir=os.environ.get('KIRO_UNIFIED_SCRATCH'),
+                                         ignore_cleanup_errors=True) as temporary:
+            staging = private_directory(Path(temporary) / 'private')
+            wheel = _own_wheel(staging)
+            translated = subprocess.check_output([*base, 'wslpath', '-a', str(wheel)], text=True,
+                                                 encoding='utf-8', timeout=30, env=tool_env()).strip()
+            subprocess.run([*base, 'python3', '-I', '-c', script, translated, linux_root or '', model,
+                            codex_bin or '', '1' if build_codex else '0'], check=True, env=tool_env())
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise InstallError('WSL bootstrap failed. Install a WSL2 distribution and the listed Linux prerequisites, then retry with a new dedicated root.') from None
-    return {**report, 'installed': True, 'launch': 'Run the reported Linux bin/start-crew through wsl.exe --distribution ' + distro + ' --exec.'}
+    return {**report, 'installed': True, 'bootstrap_input': 'packaged-wheel', 'launch': 'Run the reported Linux bin/start-crew through wsl.exe --distribution ' + distro + ' --exec.'}
 
 
 def main(argv: list[str] | None = None) -> int:

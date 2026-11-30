@@ -118,8 +118,9 @@ crew-unified setup --wsl Ubuntu --wsl-root /home/you/crew-unified `
   --model openai-api/your-model --install
 ```
 
-Run this from a Crew Unified source checkout. The wrapper verifies the WSL2
-kernel, bootstraps the package inside Linux, then performs the same pinned setup
+The wrapper works from an installed Crew Unified package. It verifies the WSL2
+kernel, exports its public package files as a private temporary wheel, installs
+that wheel inside Linux, then performs the same pinned setup
 inside that distribution. Linux Python 3.12+, Git and Node/npm remain required.
 The root must be in the Linux filesystem, outside `/mnt/` Windows drives. The host
 sandbox preflight must succeed there; WSL2 detection alone is not sandbox proof.

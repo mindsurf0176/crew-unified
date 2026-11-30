@@ -1,3 +1,6 @@
 # Unified diffs contain required blank context-line prefixes.
 # Applied source is checked by each pinned preparation helper.
-patches/*.patch -whitespace
+# Preserve checksum-pinned bytes independently of core.autocrlf.
+patches/*.patch -whitespace -text
+src/kiro_unified/_vendor/allowed_commands.py -text
+*.png -text

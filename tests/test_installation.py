@@ -215,15 +215,24 @@ def test_pending_transaction_without_journal_does_not_touch_config(tmp_path, mon
     assert not (home / 'config.json').exists()
 
 
-def test_wsl_bootstrap_uses_fixed_argv_and_scrubbed_environment(monkeypatch):
+def test_wsl_bootstrap_uses_fixed_argv_and_scrubbed_environment(tmp_path, monkeypatch):
     import ast
     monkeypatch.setattr(installer, 'os', SimpleNamespace(name='nt'))
     monkeypatch.setenv('OPENAI_API_KEY', 'synthetic-no-inherit')
     monkeypatch.setenv('WSLENV', 'OPENAI_API_KEY/u')
+    monkeypatch.setenv('KIRO_UNIFIED_SCRATCH', str(tmp_path))
+    monkeypatch.setattr(installer, 'os', SimpleNamespace(name='nt', environ=os.environ))
+    # Simulate import from an installed site-packages, with no source pyproject.
+    monkeypatch.setattr(installer, '__file__', str(tmp_path / 'site-packages/kiro_unified/installer.py'))
+    def own_wheel(staging):
+        wheel = staging / 'crew_unified-test-py3-none-any.whl'
+        create_private(wheel, b'synthetic-wheel')
+        return wheel
+    monkeypatch.setattr(installer, '_own_wheel', own_wheel)
     calls = []
     def output(argv, **kwargs):
         assert 'OPENAI_API_KEY' not in kwargs['env'] and 'WSLENV' not in kwargs['env']
-        return '6.6.1-microsoft-standard-WSL2\n' if 'uname' in argv else '/mnt/c/product\n'
+        return '6.6.1-microsoft-standard-WSL2\n' if 'uname' in argv else '/mnt/c/crew_unified-test-py3-none-any.whl\n'
     def run(argv, **kwargs):
         calls.append(argv)
         assert 'OPENAI_API_KEY' not in kwargs['env'] and 'WSLENV' not in kwargs['env']
@@ -237,6 +246,8 @@ def test_wsl_bootstrap_uses_fixed_argv_and_scrubbed_environment(monkeypatch):
     result = installer.wsl_setup(distro='Ubuntu', linux_root='/home/user/crew', model='codex-login/auto',
                                  build_codex=True, install_requested=True)
     assert result['installed'] and calls[0][-1] == '1'
+    assert result['bootstrap_input'] == 'packaged-wheel'
+    assert not list(tmp_path.glob('crew-unified-wsl-*'))
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='Complete host builds run inside Linux on Windows')

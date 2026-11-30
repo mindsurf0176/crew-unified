@@ -88,7 +88,7 @@ References: [Python Windows asyncio limitations](https://docs.python.org/3/libra
 
 ## Automated isolated WSL2 setup
 
-From a Crew Unified source checkout, `crew-unified setup --wsl Ubuntu --model
+From an installed Crew Unified package, `crew-unified setup --wsl Ubuntu --model
 openai-api/your-model --install` performs the pinned integration inside an
 existing WSL2 distribution. It verifies the kernel and then the actual Crew
 sandbox preflight. Python 3.12+, Git, Node22.12/npm must be installed inside Linux.
