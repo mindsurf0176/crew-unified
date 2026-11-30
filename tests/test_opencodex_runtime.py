@@ -9,10 +9,24 @@ from kiro_unified import opencodex_runtime as runtime
 from kiro_unified.opencodex_config import OpenCodexConfigError, connection_path, load_connection
 
 
+def npm_shim(directory):
+    """A standard npm wrapper with real fixture targets; none are executed."""
+    binary = directory / 'ocx.cmd'
+    (directory / 'node.exe').write_text('synthetic node executable, never run')
+    (directory / 'ocx.mjs').write_text('// synthetic Node entrypoint, never run')
+    binary.write_text('@ECHO off\n"%~dp0\\node.exe" "%~dp0\\ocx.mjs" %*\n')
+    binary.chmod(0o700)
+    return binary
+
+
 @pytest.fixture
 def profile(tmp_path):
-    home=tmp_path/'crew';binary=tmp_path/('ocx.cmd' if os.name=='nt' else 'ocx')
-    binary.write_text('synthetic executable, never run');binary.chmod(0o700)
+    home=tmp_path/'crew'
+    if os.name == 'nt':
+        binary = npm_shim(tmp_path)
+    else:
+        binary = tmp_path / 'ocx'
+        binary.write_text('synthetic executable, never run');binary.chmod(0o700)
     cache=tmp_path/'approved-ssd-cache'
     report=runtime.prepare_profile(home=home,port=18199,ocx_bin=binary,cache_home=cache)
     return home,binary,cache,report
@@ -150,3 +164,25 @@ def test_cli_prepare_status_and_login_handoff_keep_secret_out_of_output(tmp_path
     assert main(['opencodex','login','google-antigravity','--home',str(home)])==1
     text=capsys.readouterr().out
     assert key not in text and json.loads(text)['code']=='human_action_required'
+
+
+def test_windows_npm_runtime_shim_runs_node_directly_without_batch_parser(tmp_path, monkeypatch):
+    from kiro_unified import processes
+    binary = npm_shim(tmp_path)
+    home = tmp_path / 'crew-windows-branch'
+    runtime.prepare_profile(home=home, port=18203, ocx_bin=binary, cache_home=tmp_path/'cache')
+    # Isolate only the adapter's OS branch. Do not replace global os.name,
+    # which would make pathlib choose unsupported WindowsPath on POSIX.
+    monkeypatch.setattr(processes, 'os', SimpleNamespace(name='nt'))
+    calls=[]
+    monkeypatch.setattr(runtime.subprocess, 'run', lambda argv, **kwargs:
+                        calls.append((argv, kwargs)) or SimpleNamespace(returncode=0))
+    assert runtime.run_profile('start', home=home) == 0
+    assert runtime.run_profile('stop', home=home) == 0
+    prefix = [str(tmp_path/'node.exe'), str((tmp_path/'ocx.mjs').resolve())]
+    assert calls[0][0] == [*prefix, 'start', '--port', '18203']
+    assert calls[1][0] == [*prefix, 'stop', '--json']
+    assert all('cmd.exe' not in argument.lower() for call, _ in calls for argument in call)
+    key = load_connection(home)['api_key']
+    assert key not in repr([call for call, _ in calls])
+    assert all(kwargs['env']['OPENCODEX_API_AUTH_TOKEN'] == key for _, kwargs in calls)
