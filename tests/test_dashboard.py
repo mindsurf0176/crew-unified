@@ -433,3 +433,14 @@ def test_windows_login_uses_only_fixed_commands(monkeypatch):
     with pytest.raises(ValueError):
         open_login('claude-login & injected')
     assert len(calls) == 1
+
+
+def test_loopback_startup_does_not_depend_on_reverse_dns(tmp_path, monkeypatch):
+    import socket
+    monkeypatch.setattr(socket, 'getfqdn', lambda *_: pytest.fail('Loopback startup must not resolve DNS'))
+    server = create_server(tmp_path / 'private-crew', port=0)
+    try:
+        assert server.server_name == 'localhost'
+        assert server.server_port > 0
+    finally:
+        server.server_close()

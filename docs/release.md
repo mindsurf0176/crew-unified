@@ -25,3 +25,7 @@ Before installation beta:
 GitHub Actions runs local tests and artifact checks; it performs no paid inference
 and needs no model credentials. Wheel/sdist build is not PyPI publication. Public
 GitHub creation, package uploads and releases are separate explicit operations.
+
+Windows alpha 0.1.0a3 adds native management, private storage and transports with
+Windows CI. It does not bypass the pinned host's missing Windows OS sandbox.
+Windows/WSL desktop walkthroughs and live-account acceptance remain beta gates.

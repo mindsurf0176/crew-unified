@@ -35,3 +35,20 @@ static assets, anonymous-access refusal, one-time bootstrap and authenticated AP
 were checked. An isolated Chrome profile also followed the actual private startup
 file into the CLI dashboard. No live provider calls or user configuration writes
 were made.
+
+## Windows alpha 0.1.0a3
+
+Native Windows support covers dashboard startup, connection profiles, private
+DACL-backed storage, Unicode paths, stdio ACP, provider/MCP subprocess trees and
+Bash command semantics. Windows-only tests exercise real DACL/junction handling,
+no-delete-sharing ancestor handles, Job Object cleanup, npm shim arguments and
+credential alternate-stream refusal. A subprocess test follows the installed
+CLI startup file through owner bootstrap into the authenticated state API.
+
+The local macOS suite passes 267 tests with nine Windows-specific cases excluded.
+The exact pinned Crew v0.13.1 patch was checked and applied in a fresh isolated
+checkout. Wheel/sdist and public-source/artifact validation passed. Native Windows
+CI passes 270 tests with five POSIX-specific cases excluded; its wheel/sdist and
+public artifact checks also pass. [Three-platform workflow](https://github.com/mindsurf0176/crew-unified/actions/runs/46332505676). These results remain separate from GUI and live
+provider acceptance. Upstream native Windows full-host isolation is unavailable,
+and the Unified harness explicitly refuses that deployment. See [Windows](windows.md).

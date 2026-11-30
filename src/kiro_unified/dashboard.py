@@ -10,6 +10,7 @@ import mimetypes
 import os
 from pathlib import Path
 import secrets
+from socketserver import TCPServer
 import subprocess
 import sys
 import threading
@@ -223,7 +224,15 @@ def create_server(home: Path, *, port: int = 17840, dashboard: Dashboard | None 
             except Exception:
                 self.reply(503, {'error': 'The local operation failed. Check installation and storage permissions.'})
 
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    class LoopbackServer(ThreadingHTTPServer):
+        def server_bind(self):
+            # This service has a fixed numeric loopback address. Reverse DNS is
+            # unnecessary and can stall startup on offline/slow-resolver hosts.
+            TCPServer.server_bind(self)
+            self.server_name = 'localhost'
+            self.server_port = self.server_address[1]
+
+    server = LoopbackServer(('127.0.0.1', port), Handler)
     server.daemon_threads = True
     server.dashboard = app
     url = 'http://127.0.0.1:' + str(server.server_port)
@@ -248,8 +257,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.exit(1, f'Port {args.port} is already in use. Stop the existing server or choose another --port.\n')
         raise
     url = 'http://127.0.0.1:' + str(server.server_port)
-    print('Crew Unified dashboard: ' + url)
-    print('Owner startup file: ' + str(server.dashboard.bootstrap_path))
+    print('Crew Unified dashboard: ' + url, flush=True)
+    print('Owner startup file: ' + str(server.dashboard.bootstrap_path), flush=True)
     if not args.no_open:
         webbrowser.open(server.dashboard.bootstrap_path.as_uri())
     try:

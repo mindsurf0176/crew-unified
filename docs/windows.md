@@ -1,6 +1,6 @@
 # Windows
 
-Crew Unified supports Windows 10/11 with Python 3.12 or newer. The local dashboard,
+Crew Unified supports Windows 10/11 x64 with Python 3.12 or newer. The local dashboard,
 CLI/API connection profiles, diagnostics, credential storage and standalone ACP
 transport run natively. Use a local NTFS directory owned by your Windows account;
 reparse-point/junction paths are refused for private storage.
@@ -77,7 +77,8 @@ credential/session data. Do not copy a private startup file to another user.
 ## Verification
 
 GitHub Actions runs the same source tests and wheel/sdist checks on Windows,
-Linux and macOS. Windows-specific tests exercise native ACLs, process cleanup,
+Linux and macOS. Native Windows CI passes 270 tests with five POSIX-only cases excluded.
+Windows-specific tests exercise native ACLs, process cleanup,
 private storage and stdio without real accounts. This is separate from a GUI
 walkthrough, provider entitlement and a fresh Crew desktop installation.
 

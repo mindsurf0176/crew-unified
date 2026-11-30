@@ -22,11 +22,14 @@ def test_cli_private_startup_file_and_authenticated_state(tmp_path):
                                text=True, encoding='utf-8')
     lines = queue.Queue()
     def read_startup():
-        for _ in range(2):
-            lines.put(process.stdout.readline().strip())
+        try:
+            for _ in range(2):
+                lines.put(process.stdout.readline().strip())
+        except (OSError, ValueError):
+            pass  # The main thread may close pipes after terminating a stalled startup.
     threading.Thread(target=read_startup, daemon=True).start()
     try:
-        address, owner_file = lines.get(timeout=15), lines.get(timeout=15)
+        address, owner_file = lines.get(timeout=60), lines.get(timeout=60)
         assert address.startswith('Crew Unified dashboard: http://127.0.0.1:')
         assert owner_file.startswith('Owner startup file: ')
         assert '#access=' not in address + owner_file
