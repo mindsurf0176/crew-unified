@@ -20,7 +20,7 @@ from .providers import Provider, make_provider, parse_action, supported_efforts
 from .rpc import MAX_FRAME, Peer, RpcError
 from .private_storage import private_directory, read_private, write_private
 
-ROUTES = ('codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api', 'antigravity-oauth')
+ROUTES = ('codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api', 'antigravity-oauth', 'opencodex')
 
 
 class BrokerProvider(Provider):
@@ -117,12 +117,12 @@ class Server:
             raise RpcError('Select provider/model, for example codex-login/auto or gemini-api/<model>.')
         if len(value) > 200 or any(ord(c) < 32 for c in value):
             raise RpcError('Invalid model identifier.')
-        if value.startswith('antigravity-oauth/'):
+        if value.startswith(('antigravity-oauth/', 'opencodex/')):
             from .catalog import parse_route
             try:
                 parse_route(value)
             except ValueError:
-                raise RpcError('Select an explicit Gemini model ID for the independent OAuth connection.') from None
+                raise RpcError('Select an explicit qualified model ID for this connection.') from None
         return value
 
     def config(self, engine: Engine) -> list[dict]:
@@ -315,8 +315,20 @@ class Server:
             if set(params) - {'sessionId'}:
                 raise RpcError('Manual hooks accept no model-supplied commands or arguments.')
             engine._agent_hook_budget = 8
-            await engine.run_hook('manual', '', {})
-            return {}
+            task = asyncio.create_task(engine.run_hook('manual', '', {}))
+            self.active[session_id] = task
+            try:
+                await task
+                return {}
+            except asyncio.CancelledError:
+                return {'cancelled': True}
+            except BaseException:
+                await asyncio.shield(self.cancel_broker(session_id))
+                raise
+            finally:
+                if self.active.get(session_id) is task:
+                    self.active.pop(session_id, None)
+                    await self.save(session_id)
         if method == '_session/steer/clear':
             engine.steering.clear()
             await self.update(session_id, {'sessionUpdate': 'steering_cleared'})
@@ -324,7 +336,7 @@ class Server:
         if method in {'session/set_config_option', 'session/set_mode', 'session/set_model'}:
             config_id = params.get('configId', 'mode' if method == 'session/set_mode' else 'model')
             value = params.get('value', params.get('modeId', params.get('modelId')))
-            if engine.active:
+            if engine.active or session_id in self.active:
                 raise RpcError('Wait for the current turn before changing model or permissions.')
             if config_id == 'mode':
                 if value not in {'standard', 'read-only'}:
@@ -349,6 +361,8 @@ class Server:
             await self.save(session_id)
             return {'configOptions': self.config(engine)}
         if method in {'session/compact', '_kiro.dev/commands/execute'}:
+            if session_id in self.active:
+                raise RpcError('Wait for the running turn before compacting.')
             if method.startswith('_kiro') and (params.get('command') or {}).get('command') != 'compact':
                 raise RpcError('Only the compact command is supported.')
             await engine.compact()
@@ -375,8 +389,9 @@ class Server:
                 await asyncio.shield(self.cancel_broker(session_id))
                 raise
             finally:
-                self.active.pop(session_id, None)
-                await self.save(session_id)
+                if self.active.get(session_id) is task:
+                    self.active.pop(session_id, None)
+                    await self.save(session_id)
         raise RpcError('Method not supported: ' + method)
 
     @staticmethod

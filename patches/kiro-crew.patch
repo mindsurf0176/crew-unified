@@ -1,5 +1,5 @@
 diff --git a/docs/system-specs/modules/acp-client.md b/docs/system-specs/modules/acp-client.md
-index 3824bf4..ee7cfd7 100644
+index 3824bf44..ee7cfd7c 100644
 --- a/docs/system-specs/modules/acp-client.md
 +++ b/docs/system-specs/modules/acp-client.md
 @@ -6316,3 +6316,31 @@ On a backend in `ACP_BACKENDS_COMPACTION_SUMMARY` (claude) a `completed` event's
@@ -35,7 +35,7 @@ index 3824bf4..ee7cfd7 100644
 +metadata, so a managed Core call is recognized only in the session that actually
 +mounted Core; another session cannot borrow its server names.
 diff --git a/docs/system-specs/modules/config.md b/docs/system-specs/modules/config.md
-index 5c3b8d0..a112404 100644
+index 5c3b8d0a..a112404e 100644
 --- a/docs/system-specs/modules/config.md
 +++ b/docs/system-specs/modules/config.md
 @@ -5249,3 +5249,13 @@ the test's reviewed list; an editable key whose help says a plain config write
@@ -53,7 +53,7 @@ index 5c3b8d0..a112404 100644
 +and arbitrary environment names are refused. Only the host inference broker
 +resolves these references. The runtime child retains the normal credential mask.
 diff --git a/docs/system-specs/modules/providers.md b/docs/system-specs/modules/providers.md
-index fa7e770..ee6f93d 100644
+index fa7e7707..ee6f93d4 100644
 --- a/docs/system-specs/modules/providers.md
 +++ b/docs/system-specs/modules/providers.md
 @@ -1790,3 +1790,53 @@ keeps the stub mounted on opencode only while its deny rule is in force; goose,
@@ -110,8 +110,27 @@ index fa7e770..ee6f93d 100644
 +Portable brokered persistence uses a per-start host token and the masked host-owned
 +`auth-store-staging/unified-sessions` store. Runtime and tool processes never get
 +write access to that directory. Standalone local storage is a separate explicit mode.
+diff --git a/docs/system-specs/modules/subagent.md b/docs/system-specs/modules/subagent.md
+index 5d4be4df..b15a662f 100644
+--- a/docs/system-specs/modules/subagent.md
++++ b/docs/system-specs/modules/subagent.md
+@@ -4195,6 +4195,14 @@ Response semantics:
+ 
+ ### MCP Tool: `spawn_sub_agents`
+ 
++The optional top-level `backend`, `model`, `reasoning_effort` and `max_turns`
++pins have the same validation and default semantics as `spawn_run`. They are
++retained across deferred submission and forwarded unchanged on each existing
++`POST /api/spawn`; backend admission, parent `availableAgents`, governance and
++approval remain the gateway's responsibility. Per-entry objects accept only
++`prompt` and `agent_or_mode`; other keys are refused, so a model pin placed at
++the wrong level cannot silently fall back to the gateway default.
++
+ Exposed via `kirocrew-core` MCP server. Unlike fire-and-forget `spawn_run`,
+ `spawn_sub_agents` is **blocking**: it spawns one or more sub-agents in
+ parallel, waits until all of them finish, then returns their collected
 diff --git a/scripts/check_harness_parity.py b/scripts/check_harness_parity.py
-index 51dce91..f12c83c 100644
+index 51dce918..f12c83cf 100644
 --- a/scripts/check_harness_parity.py
 +++ b/scripts/check_harness_parity.py
 @@ -561,6 +561,7 @@ EXPECTED_AGENT_NAMES: dict[str, frozenset[str]] = {
@@ -123,7 +142,7 @@ index 51dce91..f12c83c 100644
      # mimocode capture from an opencode one; the header's backend and its 0.1.x
      # agent_version are what separate them.
 diff --git a/src/kiro_crew/acp/_dispatch_parts/permission_requests.py b/src/kiro_crew/acp/_dispatch_parts/permission_requests.py
-index 0633901..603d150 100644
+index 06339012..603d1502 100644
 --- a/src/kiro_crew/acp/_dispatch_parts/permission_requests.py
 +++ b/src/kiro_crew/acp/_dispatch_parts/permission_requests.py
 @@ -51,6 +51,7 @@ from kiro_crew.acp_backends import (
@@ -146,7 +165,7 @@ index 0633901..603d150 100644
 +        )
      return event, recorded
 diff --git a/src/kiro_crew/acp/_dispatch_parts/tool_call_identity.py b/src/kiro_crew/acp/_dispatch_parts/tool_call_identity.py
-index 8994f56..37a3eff 100644
+index 8994f568..37a3eff4 100644
 --- a/src/kiro_crew/acp/_dispatch_parts/tool_call_identity.py
 +++ b/src/kiro_crew/acp/_dispatch_parts/tool_call_identity.py
 @@ -351,6 +351,10 @@ class _MetaIdentityChannel(NamedTuple):
@@ -161,7 +180,7 @@ index 8994f56..37a3eff 100644
      # the block (``_meta_identity_full`` skips a bounded row whose server field is
      # absent): the two ``kiro`` rows share the ``toolName`` field, so consulted second
 diff --git a/src/kiro_crew/acp/harness/__init__.py b/src/kiro_crew/acp/harness/__init__.py
-index 04efcf9..cb49825 100644
+index 04efcf9f..cb498257 100644
 --- a/src/kiro_crew/acp/harness/__init__.py
 +++ b/src/kiro_crew/acp/harness/__init__.py
 @@ -42,6 +42,7 @@ from kiro_crew.acp.harness.mimocode import MimoCodeLaunch
@@ -189,7 +208,7 @@ index 04efcf9..cb49825 100644
      ACP_BACKEND_KAS: KasHarness,
      # This table answers "can the shared-process runtime drive this host?", and
 diff --git a/src/kiro_crew/acp/harness/base.py b/src/kiro_crew/acp/harness/base.py
-index 2a28749..6f6a0a9 100644
+index 2a287496..6f6a0a96 100644
 --- a/src/kiro_crew/acp/harness/base.py
 +++ b/src/kiro_crew/acp/harness/base.py
 @@ -1038,6 +1038,22 @@ class HarnessAdapter(LaunchAdapter):
@@ -217,7 +236,7 @@ index 2a28749..6f6a0a9 100644
      def host_answered_methods(self) -> tuple[str, ...]:
 diff --git a/src/kiro_crew/acp/harness/unified.py b/src/kiro_crew/acp/harness/unified.py
 new file mode 100644
-index 0000000..a307504
+index 00000000..0d2a3953
 --- /dev/null
 +++ b/src/kiro_crew/acp/harness/unified.py
 @@ -0,0 +1,358 @@
@@ -338,7 +357,7 @@ index 0000000..a307504
 +        # Only the host broker consumes inference credentials. Neither the runtime
 +        # nor the tools and hooks it starts need a provider secret.
 +        for name in tuple(env):
-+            if name.endswith("_API_KEY") or name in ("KIRO_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "CREW_UNIFIED_GOOGLE_CLIENT_SECRET"):
++            if name.endswith("_API_KEY") or name in ("KIRO_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "CREW_UNIFIED_GOOGLE_CLIENT_SECRET", "OPENCODEX_API_AUTH_TOKEN"):
 +                env.pop(name, None)
 +        env["KIRO_UNIFIED_REQUIRE_BROKER"] = "1"
 +        env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -580,7 +599,7 @@ index 0000000..a307504
 +    def teardown(self) -> TeardownPolicy:
 +        return TeardownPolicy(method=METHOD_SESSION_CLOSE, notification=False)
 diff --git a/src/kiro_crew/acp/harness_tool_names.py b/src/kiro_crew/acp/harness_tool_names.py
-index 1473421..d5f0b4c 100644
+index 14734210..d5f0b4c3 100644
 --- a/src/kiro_crew/acp/harness_tool_names.py
 +++ b/src/kiro_crew/acp/harness_tool_names.py
 @@ -69,6 +69,7 @@ from kiro_crew.acp_backends import (
@@ -603,7 +622,7 @@ index 1473421..d5f0b4c 100644
      ACP_BACKEND_OPENCODE: OPENCODE_TOOL_IDS_BY_KIRO_TOOL,
      ACP_BACKEND_STRANDS: STRANDS_TOOL_IDS_BY_KIRO_TOOL,
 diff --git a/src/kiro_crew/acp/runtime_host_requests.py b/src/kiro_crew/acp/runtime_host_requests.py
-index 86effca..1114c71 100644
+index 86effcac..1114c71f 100644
 --- a/src/kiro_crew/acp/runtime_host_requests.py
 +++ b/src/kiro_crew/acp/runtime_host_requests.py
 @@ -365,7 +365,13 @@ async def _answer_get_access_token(self: AcpRuntime, request_id: int | str) -> N
@@ -641,7 +660,7 @@ index 86effca..1114c71 100644
          result = await self._harness.answer_request(method)
      except HostAuthCallbackError as exc:
 diff --git a/src/kiro_crew/acp/runtime_reader_loop.py b/src/kiro_crew/acp/runtime_reader_loop.py
-index 4f0a99a..335bb3b 100644
+index 4f0a99a1..335bb3b6 100644
 --- a/src/kiro_crew/acp/runtime_reader_loop.py
 +++ b/src/kiro_crew/acp/runtime_reader_loop.py
 @@ -627,10 +627,24 @@ async def _reader_loop(self: AcpRuntime) -> None:
@@ -671,7 +690,7 @@ index 4f0a99a..335bb3b 100644
                  self._answer_tasks.add(_auth_task)
                  _auth_task.add_done_callback(self._answer_tasks.discard)
 diff --git a/src/kiro_crew/acp/runtime_session_load.py b/src/kiro_crew/acp/runtime_session_load.py
-index 3d5a997..68f88d4 100644
+index 3d5a997c..68f88d4d 100644
 --- a/src/kiro_crew/acp/runtime_session_load.py
 +++ b/src/kiro_crew/acp/runtime_session_load.py
 @@ -1139,6 +1139,7 @@ async def _load_session_with_harness_state(
@@ -683,7 +702,7 @@ index 3d5a997..68f88d4 100644
      )
      try:
 diff --git a/src/kiro_crew/acp/session_handle_permissions.py b/src/kiro_crew/acp/session_handle_permissions.py
-index 3b7f25a..df76803 100644
+index 3b7f25af..df768037 100644
 --- a/src/kiro_crew/acp/session_handle_permissions.py
 +++ b/src/kiro_crew/acp/session_handle_permissions.py
 @@ -802,16 +802,24 @@ def _is_native_child_call(handle: AcpSessionHandle, event: AcpEvent) -> bool:
@@ -718,7 +737,7 @@ index 3b7f25a..df76803 100644
          return (), ()
      return tuple(state._harness_mcp_server_names()), _bridged_servers(state)
 diff --git a/src/kiro_crew/acp/types.py b/src/kiro_crew/acp/types.py
-index c452be2..2aa19c3 100644
+index c452be2b..2aa19c33 100644
 --- a/src/kiro_crew/acp/types.py
 +++ b/src/kiro_crew/acp/types.py
 @@ -35,6 +35,7 @@ from kiro_crew.acp_backends import (  # noqa: F401 - re-exported for existing im
@@ -739,10 +758,10 @@ index c452be2..2aa19c3 100644
      ACP_BACKEND_CODEX: PROVIDER_LABEL_CODEX,
 diff --git a/src/kiro_crew/acp/unified_inference.py b/src/kiro_crew/acp/unified_inference.py
 new file mode 100644
-index 0000000..04b50ad
+index 00000000..5eca509a
 --- /dev/null
 +++ b/src/kiro_crew/acp/unified_inference.py
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,96 @@
 +"""Bounded, inference-only host requests from a registered common-runtime session."""
 +
 +from __future__ import annotations
@@ -784,9 +803,10 @@ index 0000000..04b50ad
 +        "anthropic-api",
 +        "gemini-api",
 +        "antigravity-oauth",
++        "opencodex",
 +    }:
 +        raise ValueError("Select a supported inference route and model.")
-+    if route == "antigravity-oauth":
++    if route in {"antigravity-oauth", "opencodex"}:
 +        from kiro_unified.catalog import parse_route
 +        parse_route(model)
 +    # This package is installed in the gateway environment. It returns an Action;
@@ -795,8 +815,8 @@ index 0000000..04b50ad
 +
 +    from kiro_unified.providers import make_provider
 +
-+    # Separate OAuth never reads unrelated API-key Vault entries.
-+    credentials = {} if route == "antigravity-oauth" else await asyncio.to_thread(_credentials)
++    # Independent broker transports never read unrelated API-key Vault entries.
++    credentials = {} if route in {"antigravity-oauth", "opencodex"} else await asyncio.to_thread(_credentials)
 +    action = await make_provider(route, credentials=credentials).generate(
 +        messages, tools, model=provider_model, cwd=cwd, **({"effort": effort} if effort else {})
 +    )
@@ -840,10 +860,10 @@ index 0000000..04b50ad
 +    return resolved
 diff --git a/src/kiro_crew/acp/unified_permissions.py b/src/kiro_crew/acp/unified_permissions.py
 new file mode 100644
-index 0000000..a3ea1cc
+index 00000000..4f9c3036
 --- /dev/null
 +++ b/src/kiro_crew/acp/unified_permissions.py
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,70 @@
 +"""Interpret common-runtime tool identity without trusting display titles."""
 +
 +from __future__ import annotations
@@ -861,8 +881,10 @@ index 0000000..a3ea1cc
 +    "grep": "search",
 +    "code": "search",
 +    "web_fetch": "fetch",
++    "tool_search": "search",
++    "use_subagent": "other",
 +}
-+_SIDE_READS = frozenset({"fs_read", "glob", "grep", "code"})
++_SIDE_READS = frozenset({"fs_read", "glob", "grep", "code", "tool_search"})
 +
 +
 +def decorate_permission(
@@ -900,7 +922,7 @@ index 0000000..a3ea1cc
 +        event.tool_kind = _KINDS[tool]
 +        event.is_shell = tool == "execute_bash"
 +        event.harness_tool_id = f"unified#{tool}"
-+        if tool in _SIDE_READS:
++        if tool in _SIDE_READS or tool == "use_subagent":
 +            event.harness_builtin_tool = tool
 +    else:
 +        event.side_read_only_refusal = "The common runtime named an unknown built-in."
@@ -914,7 +936,7 @@ index 0000000..a3ea1cc
 +    return event
 diff --git a/src/kiro_crew/acp/unified_state.py b/src/kiro_crew/acp/unified_state.py
 new file mode 100644
-index 0000000..cb9feb0
+index 00000000..cb9feb08
 --- /dev/null
 +++ b/src/kiro_crew/acp/unified_state.py
 @@ -0,0 +1,245 @@
@@ -1164,7 +1186,7 @@ index 0000000..cb9feb0
 +        trusted['state_persistence_owned'] = True
 +        return result
 diff --git a/src/kiro_crew/acp_backends.py b/src/kiro_crew/acp_backends.py
-index d210a82..36a6203 100644
+index d210a825..36a62035 100644
 --- a/src/kiro_crew/acp_backends.py
 +++ b/src/kiro_crew/acp_backends.py
 @@ -46,6 +46,7 @@ from kiro_crew.agent_sdk.backends import (  # noqa: F401 - re-exported for exist
@@ -1176,7 +1198,7 @@ index d210a82..36a6203 100644
      ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
      ACP_BACKENDS_CHAT_RUNTIME_SHARING,
 diff --git a/src/kiro_crew/agent.py b/src/kiro_crew/agent.py
-index e09c1d6..92fabf8 100644
+index e09c1d64..92fabf89 100644
 --- a/src/kiro_crew/agent.py
 +++ b/src/kiro_crew/agent.py
 @@ -278,6 +278,7 @@ from kiro_crew.config.paths import (
@@ -1199,7 +1221,7 @@ index e09c1d6..92fabf8 100644
  # rebuild/discovery/apply time (OSS is Kiro-only); a companion contributes it as
  # a scope via the extra_mcp_scopes() CPP seam. Retained as the canonical path
 diff --git a/src/kiro_crew/agent_materialization/mcp_sources.py b/src/kiro_crew/agent_materialization/mcp_sources.py
-index 92c014d..affb48a 100644
+index 92c014d0..affb48af 100644
 --- a/src/kiro_crew/agent_materialization/mcp_sources.py
 +++ b/src/kiro_crew/agent_materialization/mcp_sources.py
 @@ -455,7 +455,10 @@ def merge_mcp_sources(config: dict) -> McpSources:
@@ -1215,7 +1237,7 @@ index 92c014d..affb48a 100644
          if isinstance(spec, dict) and name not in managed_names:
              # Copy so config never aliases the source dict — a later update()
 diff --git a/src/kiro_crew/agent_sdk/backends.py b/src/kiro_crew/agent_sdk/backends.py
-index adbdd8f..00270ec 100644
+index adbdd8fc..00270ec6 100644
 --- a/src/kiro_crew/agent_sdk/backends.py
 +++ b/src/kiro_crew/agent_sdk/backends.py
 @@ -513,6 +513,8 @@ ACP_BACKEND_STRANDS = "strands"
@@ -1263,7 +1285,7 @@ index adbdd8f..00270ec 100644
      # Every known id needs an entry: a policy author has to be able to name — and so
      # to deny — any id this build can spell, and the mapping is what makes the id
 diff --git a/src/kiro_crew/agent_sdk/backends_launch.py b/src/kiro_crew/agent_sdk/backends_launch.py
-index 8667010..301cb60 100644
+index 8667010d..301cb602 100644
 --- a/src/kiro_crew/agent_sdk/backends_launch.py
 +++ b/src/kiro_crew/agent_sdk/backends_launch.py
 @@ -30,6 +30,7 @@ from kiro_crew.agent_sdk.backends import (
@@ -1291,7 +1313,7 @@ index 8667010..301cb60 100644
          label="OpenCode",
          binary="opencode",
 diff --git a/src/kiro_crew/agent_sdk/backends_mcp.py b/src/kiro_crew/agent_sdk/backends_mcp.py
-index 2ae95d5..ed33c87 100644
+index 2ae95d54..ed33c872 100644
 --- a/src/kiro_crew/agent_sdk/backends_mcp.py
 +++ b/src/kiro_crew/agent_sdk/backends_mcp.py
 @@ -29,6 +29,7 @@ from kiro_crew.agent_sdk.backends import (
@@ -1331,7 +1353,7 @@ index 2ae95d5..ed33c87 100644
 -)
 +) | frozenset({ACP_BACKEND_UNIFIED})
 diff --git a/src/kiro_crew/agent_sdk/backends_members.py b/src/kiro_crew/agent_sdk/backends_members.py
-index a00ec93..cef1b88 100644
+index a00ec93b..cef1b884 100644
 --- a/src/kiro_crew/agent_sdk/backends_members.py
 +++ b/src/kiro_crew/agent_sdk/backends_members.py
 @@ -23,6 +23,7 @@ from kiro_crew.agent_sdk.backends import (
@@ -1429,7 +1451,7 @@ index a00ec93..cef1b88 100644
  
  def crewmate_inherited_backend(main_backend: str) -> tuple[str, bool]:
 diff --git a/src/kiro_crew/agent_sdk/backends_models.py b/src/kiro_crew/agent_sdk/backends_models.py
-index 8779495..4dc3bcb 100644
+index 87794952..4dc3bcbc 100644
 --- a/src/kiro_crew/agent_sdk/backends_models.py
 +++ b/src/kiro_crew/agent_sdk/backends_models.py
 @@ -31,6 +31,7 @@ from kiro_crew.agent_sdk.backends import (
@@ -1522,7 +1544,7 @@ index 8779495..4dc3bcb 100644
      ACP_BACKEND_KIRO: "acp",
      ACP_BACKEND_KAS: "acp",
 diff --git a/src/kiro_crew/agent_sdk/backends_routing.py b/src/kiro_crew/agent_sdk/backends_routing.py
-index 1d76f4a..cb1455e 100644
+index 1d76f4a3..cb1455e3 100644
 --- a/src/kiro_crew/agent_sdk/backends_routing.py
 +++ b/src/kiro_crew/agent_sdk/backends_routing.py
 @@ -36,6 +36,7 @@ from kiro_crew.agent_sdk.backends import (
@@ -1587,7 +1609,7 @@ index 1d76f4a..cb1455e 100644
      if not preferred or preferred_id != option_id:
          return required
 diff --git a/src/kiro_crew/agent_sdk/backends_sessions.py b/src/kiro_crew/agent_sdk/backends_sessions.py
-index 19b281a..89ac298 100644
+index 19b281a2..89ac298f 100644
 --- a/src/kiro_crew/agent_sdk/backends_sessions.py
 +++ b/src/kiro_crew/agent_sdk/backends_sessions.py
 @@ -30,6 +30,7 @@ from kiro_crew.agent_sdk.backends import (
@@ -1651,7 +1673,7 @@ index 19b281a..89ac298 100644
  # Backends that restore a session with ``session/resume`` instead of
  # ``session/load``, and advertise it under ``sessionCapabilities.resume`` instead of
 diff --git a/src/kiro_crew/agent_sdk/backends_turns.py b/src/kiro_crew/agent_sdk/backends_turns.py
-index 50bb911..e5c3d6d 100644
+index 50bb9114..e5c3d6d0 100644
 --- a/src/kiro_crew/agent_sdk/backends_turns.py
 +++ b/src/kiro_crew/agent_sdk/backends_turns.py
 @@ -31,6 +31,7 @@ from kiro_crew.agent_sdk.backends import (
@@ -1698,7 +1720,7 @@ index 50bb911..e5c3d6d 100644
  )
  
 diff --git a/src/kiro_crew/config/loader_builders.py b/src/kiro_crew/config/loader_builders.py
-index 240e00f..b09d5c1 100644
+index 240e00fa..b09d5c14 100644
 --- a/src/kiro_crew/config/loader_builders.py
 +++ b/src/kiro_crew/config/loader_builders.py
 @@ -824,6 +824,8 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
@@ -1711,7 +1733,7 @@ index 240e00f..b09d5c1 100644
          sandbox=section.get("sandbox"),
          sandbox_allow_no_isolation=bool(section.get("sandbox_allow_no_isolation")),
 diff --git a/src/kiro_crew/config/loader_document.py b/src/kiro_crew/config/loader_document.py
-index 6c02d73..dd0f411 100644
+index 6c02d73b..dd0f4115 100644
 --- a/src/kiro_crew/config/loader_document.py
 +++ b/src/kiro_crew/config/loader_document.py
 @@ -409,6 +409,7 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
@@ -1723,7 +1745,7 @@ index 6c02d73..dd0f411 100644
  
  
 diff --git a/src/kiro_crew/config/sections.py b/src/kiro_crew/config/sections.py
-index a2ef6d0..47de776 100644
+index a2ef6d01..47de776b 100644
 --- a/src/kiro_crew/config/sections.py
 +++ b/src/kiro_crew/config/sections.py
 @@ -134,6 +134,7 @@ from kiro_crew.config.sections_agent_env import (  # noqa: F401
@@ -1735,7 +1757,7 @@ index a2ef6d0..47de776 100644
  from kiro_crew.config.sections_agent_fields import (  # noqa: F401
      _AVATAR_EXPRESSION_AXES,
 diff --git a/src/kiro_crew/config/sections_agent.py b/src/kiro_crew/config/sections_agent.py
-index ecd13a5..84decc7 100644
+index ecd13a5d..84decc71 100644
 --- a/src/kiro_crew/config/sections_agent.py
 +++ b/src/kiro_crew/config/sections_agent.py
 @@ -535,6 +535,22 @@ class AgentConfig:
@@ -1770,7 +1792,7 @@ index ecd13a5..84decc7 100644
          self.env = coerce_agent_env(self.env)
          # Same defensive coercion for the throttle-fallback model: normalize to
 diff --git a/src/kiro_crew/config/sections_agent_env.py b/src/kiro_crew/config/sections_agent_env.py
-index efe208b..37ca261 100644
+index efe208bd..37ca2615 100644
 --- a/src/kiro_crew/config/sections_agent_env.py
 +++ b/src/kiro_crew/config/sections_agent_env.py
 @@ -583,3 +583,26 @@ def agent_env_write_refusals(raw: object) -> tuple[str, ...]:
@@ -1801,7 +1823,7 @@ index efe208b..37ca261 100644
 +        result[key] = ref
 +    return result
 diff --git a/src/kiro_crew/dashboard/chat_threads.py b/src/kiro_crew/dashboard/chat_threads.py
-index 0ea579e..87f4654 100644
+index 0ea579e1..87f4654a 100644
 --- a/src/kiro_crew/dashboard/chat_threads.py
 +++ b/src/kiro_crew/dashboard/chat_threads.py
 @@ -31,6 +31,7 @@ from kiro_crew import name_grant, redaction_seams
@@ -1823,7 +1845,7 @@ index 0ea579e..87f4654 100644
              approval_policy = ToolApprovalPolicy.READ_ONLY
              session_kwargs["side_read_only"] = True
 diff --git a/src/kiro_crew/dashboard/handlers/core_config_patch.py b/src/kiro_crew/dashboard/handlers/core_config_patch.py
-index 37ed986..7e93ff0 100644
+index 37ed9860..7e93ff0e 100644
 --- a/src/kiro_crew/dashboard/handlers/core_config_patch.py
 +++ b/src/kiro_crew/dashboard/handlers/core_config_patch.py
 @@ -759,7 +759,7 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
@@ -1836,7 +1858,7 @@ index 37ed986..7e93ff0 100644
                  stored = merge_strands_env_patch(section.get(parts[-1]), value)
              if path_key == "dashboard.update_nudge":
 diff --git a/src/kiro_crew/dashboard/handlers/core_config_schema.py b/src/kiro_crew/dashboard/handlers/core_config_schema.py
-index 1e23f67..29e61a0 100644
+index 1e23f67d..29e61a08 100644
 --- a/src/kiro_crew/dashboard/handlers/core_config_schema.py
 +++ b/src/kiro_crew/dashboard/handlers/core_config_schema.py
 @@ -70,6 +70,7 @@ from kiro_crew.config.sections import (
@@ -1856,7 +1878,7 @@ index 1e23f67..29e61a0 100644
      "agent.strands_provider": {"type": "enum", "values": list(STRANDS_PROVIDER_CHOICES)},
      # A model id for that provider (its own '<provider>/' prefix is accepted once). Wider than
 diff --git a/src/kiro_crew/dashboard/handlers/secrets_usage.py b/src/kiro_crew/dashboard/handlers/secrets_usage.py
-index 422f4ea..554bd01 100644
+index 422f4ea5..554bd017 100644
 --- a/src/kiro_crew/dashboard/handlers/secrets_usage.py
 +++ b/src/kiro_crew/dashboard/handlers/secrets_usage.py
 @@ -236,6 +236,7 @@ def _scan_settings(usage: dict[str, list[Place]], stored: frozenset[str]) -> Non
@@ -1868,7 +1890,7 @@ index 422f4ea..554bd01 100644
          for key, ref in _env_refs(env):
              _add(
 diff --git a/src/kiro_crew/dashboard/handlers/side.py b/src/kiro_crew/dashboard/handlers/side.py
-index b893c09..2d39fc4 100644
+index b893c096..2d39fc49 100644
 --- a/src/kiro_crew/dashboard/handlers/side.py
 +++ b/src/kiro_crew/dashboard/handlers/side.py
 @@ -23,6 +23,7 @@ from kiro_crew.acp.client import AcpAuthRequired
@@ -1904,7 +1926,7 @@ index b893c09..2d39fc4 100644
          elif goose_side:
              # goose reads no kiro agent spec either. Its launch starts the side
 diff --git a/src/kiro_crew/docs/secrets-vault.md b/src/kiro_crew/docs/secrets-vault.md
-index 36bd0db..27d778e 100644
+index 36bd0dbf..27d778e8 100644
 --- a/src/kiro_crew/docs/secrets-vault.md
 +++ b/src/kiro_crew/docs/secrets-vault.md
 @@ -125,3 +125,10 @@ Secrets**.
@@ -1918,8 +1940,91 @@ index 36bd0db..27d778e 100644
 +broker in the gateway; they are not exported to agent tools. Configure explicit
 +API model choices in `agent.unified_models` and select them while retaining the
 +same Kiro agent definition. Login model routes use their provider's CLI login.
+diff --git a/src/kiro_crew/mcp_tools/spawn_parts/schemas.py b/src/kiro_crew/mcp_tools/spawn_parts/schemas.py
+index e5f0a263..e9ba38d5 100644
+--- a/src/kiro_crew/mcp_tools/spawn_parts/schemas.py
++++ b/src/kiro_crew/mcp_tools/spawn_parts/schemas.py
+@@ -746,6 +746,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
+                                 },
+                             },
+                             "required": ["prompt"],
++                            "additionalProperties": False,
+                         },
+                         "description": "Array of sub-agents to spawn in parallel",
+                     },
+@@ -756,6 +757,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
+                             "Must be under a configured subagent_cwd_allowed_roots entry."
+                         ),
+                     },
++                    "backend": {"type": "string", "description": "Optional batch-wide harness pin, as on spawn_run. The gateway validates availability and policy; no provider fallback."},
++                    "model": {"type": "string", "description": "Optional batch-wide model pin for the selected backend, as on spawn_run. Qualified provider/model ids are preserved exactly."},
++                    "reasoning_effort": {"type": "string", "description": "Optional batch-wide reasoning effort, as on spawn_run. Empty means inherit the configured role/provider default."},
++                    "max_turns": {"type": "integer", "description": "Optional batch-wide tool-call budget, bounded exactly as on spawn_run. Zero uses the configured default."},
+                     "silent": {
+                         "type": "boolean",
+                         "description": _SILENT_DESC,
+diff --git a/src/kiro_crew/mcp_tools/spawn_parts/wave.py b/src/kiro_crew/mcp_tools/spawn_parts/wave.py
+index 059f689c..c4114186 100644
+--- a/src/kiro_crew/mcp_tools/spawn_parts/wave.py
++++ b/src/kiro_crew/mcp_tools/spawn_parts/wave.py
+@@ -241,6 +241,9 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
+         return "Error: 'agents' array is required"
+     cwd = args.get("cwd") or ""
+     silent = args.get("silent") is True
++    # Keep explicit zero/empty values: /api/spawn owns their default semantics.
++    pins = {key: args[key] for key in ("backend", "model", "reasoning_effort", "max_turns")
++            if args.get(key) is not None}
+     # Context scope: batch-wide, absent ⇒ true (same rule as spawn_run).
+     sa_groups = {
+         k: False
+@@ -269,6 +272,8 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
+ 
+     # Validate individual agent entries (schema guarantees dict entries)
+     for entry in agents_input:
++        if set(entry) - {"prompt", "agent_or_mode"}:
++            return "Error: unsupported agents[] field; backend, model, reasoning_effort and max_turns are batch-wide top-level fields"
+         p = entry.get("prompt", "")
+         if not isinstance(p, str):
+             return "Error: each agents[] member's 'prompt' must be a string"
+@@ -303,8 +308,8 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
+     )
+ 
+     # The parked step retains its members until each is submitted, so it keeps
+-    # only the two clamped fields it reads; any other key a caller sent is
+-    # dropped here, as the blocking tool ignored it.
++    # only the two clamped fields it reads; unknown per-entry fields have
++    # already been refused rather than silently dropping a requested pin.
+     pending = [
+         {"prompt": entry["prompt"], "agent_or_mode": entry.get("agent_or_mode") or ""}
+         for entry in agents_input
+@@ -327,6 +332,7 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
+         cwd=cwd,
+         call_id=uuid.uuid4().hex[:12],
+         silent=silent,
++        pins=pins,
+     )
+ 
+ 
+@@ -368,7 +374,9 @@ class _SubAgentsStep(DeferredTool):
+         cwd: str = "",
+         call_id: str = "",
+         silent: bool = False,
++        pins: dict[str, Any] | None = None,
+     ) -> None:
++        self.pins = dict(pins or {})
+         self.agents_input = agents_input or []
+         self.sa_groups = sa_groups or {}
+         self.cwd = cwd
+@@ -488,6 +496,7 @@ class _SubAgentsStep(DeferredTool):
+                 "agent": entry.get("agent_or_mode") or "",
+                 "parent_session": self.parent_session,
+                 **self.sa_groups,
++                **self.pins,
+             }
+             if self.cwd:
+                 body["cwd"] = self.cwd
 diff --git a/src/kiro_crew/providers/acp_runtime_start.py b/src/kiro_crew/providers/acp_runtime_start.py
-index be08dd2..7400295 100644
+index be08dd29..74002957 100644
 --- a/src/kiro_crew/providers/acp_runtime_start.py
 +++ b/src/kiro_crew/providers/acp_runtime_start.py
 @@ -480,7 +480,18 @@ def _harness_session_options(provider: AcpProvider) -> dict[str, Any]:
@@ -1942,7 +2047,7 @@ index be08dd2..7400295 100644
          "side_read_only": bool(getattr(client, "_side_read_only", False)),
          "include_memory": bool(getattr(client, "_include_memory", True)),
 diff --git a/src/kiro_crew/providers/mirrors/registry.py b/src/kiro_crew/providers/mirrors/registry.py
-index 99b1292..eb0e4e7 100644
+index 99b12920..eb0e4e7c 100644
 --- a/src/kiro_crew/providers/mirrors/registry.py
 +++ b/src/kiro_crew/providers/mirrors/registry.py
 @@ -41,6 +41,7 @@ from kiro_crew.acp_backends import (
@@ -1983,7 +2088,7 @@ index 99b1292..eb0e4e7 100644
          reason=(
 diff --git a/src/kiro_crew/providers/mirrors/unified.py b/src/kiro_crew/providers/mirrors/unified.py
 new file mode 100644
-index 0000000..2f1a514
+index 00000000..2f1a5142
 --- /dev/null
 +++ b/src/kiro_crew/providers/mirrors/unified.py
 @@ -0,0 +1,93 @@
@@ -2080,8 +2185,23 @@ index 0000000..2f1a514
 +            agent_spec=projection.agent_spec,
 +            derived_spec_snapshot=projection.derived_spec_snapshot,
 +        )
+diff --git a/src/kiro_crew/validation_parts/core_agent_schemas.py b/src/kiro_crew/validation_parts/core_agent_schemas.py
+index d9662be6..fd9ca59e 100644
+--- a/src/kiro_crew/validation_parts/core_agent_schemas.py
++++ b/src/kiro_crew/validation_parts/core_agent_schemas.py
+@@ -214,6 +214,10 @@ SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
+             item_type=dict,
+         ),
+         FieldSpec("cwd", str, max_len=MAX_MEDIUM_STRING),
++        # Exactly the spawn_run batch-wide pin constraints; dispatch still
++        # passes through the same /api/spawn admission and availableAgents gate.
++        *(field for field in SPAWN_RUN_SCHEMA.fields
++          if field.name in {"backend", "model", "reasoning_effort", "max_turns"}),
+         # As on spawn_run: batch-wide completion-notification opt-out.
+         FieldSpec("silent", bool),
+         # Context groups, as on spawn_run: batch-wide, all default True.
 diff --git a/test/acp_launch_capture.py b/test/acp_launch_capture.py
-index 13b819d..cdc5e6f 100644
+index 13b819de..cdc5e6fa 100644
 --- a/test/acp_launch_capture.py
 +++ b/test/acp_launch_capture.py
 @@ -568,6 +568,9 @@ def _capture_runtime_served(
@@ -2106,7 +2226,7 @@ index 13b819d..cdc5e6f 100644
      entered: list = []
 diff --git a/test/fixtures/acp_frames/unified/effort-live.expected.json b/test/fixtures/acp_frames/unified/effort-live.expected.json
 new file mode 100644
-index 0000000..53c5525
+index 00000000..53c55259
 --- /dev/null
 +++ b/test/fixtures/acp_frames/unified/effort-live.expected.json
 @@ -0,0 +1,408 @@
@@ -2520,7 +2640,7 @@ index 0000000..53c5525
 +]
 diff --git a/test/fixtures/acp_frames/unified/effort-live.jsonl b/test/fixtures/acp_frames/unified/effort-live.jsonl
 new file mode 100644
-index 0000000..7eca021
+index 00000000..7eca021a
 --- /dev/null
 +++ b/test/fixtures/acp_frames/unified/effort-live.jsonl
 @@ -0,0 +1,13 @@
@@ -2539,7 +2659,7 @@ index 0000000..7eca021
 +{"jsonrpc": "2.0", "id": 6, "result": {"configOptions": [{"id": "mode", "name": "Kiro permissions", "category": "mode", "type": "select", "currentValue": "standard", "options": [{"value": "read-only", "name": "Read only"}, {"value": "standard", "name": "Kiro settings"}]}, {"id": "model", "name": "Model connection", "category": "model", "type": "select", "currentValue": "codex-login/auto", "options": [{"value": "codex-login/auto", "name": "codex-login/auto"}, {"value": "claude-login/auto", "name": "claude-login/auto"}, {"value": "gemini-login/auto", "name": "gemini-login/auto"}]}, {"id": "thought_level", "name": "Reasoning effort", "category": "thought_level", "type": "select", "currentValue": "auto", "options": [{"value": "auto", "name": "Automatic"}, {"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]}]}}
 diff --git a/test/fixtures/acp_frames/unified/policy-main-live.expected.json b/test/fixtures/acp_frames/unified/policy-main-live.expected.json
 new file mode 100644
-index 0000000..20b5f7b
+index 00000000..20b5f7b0
 --- /dev/null
 +++ b/test/fixtures/acp_frames/unified/policy-main-live.expected.json
 @@ -0,0 +1,809 @@
@@ -3354,7 +3474,7 @@ index 0000000..20b5f7b
 +]
 diff --git a/test/fixtures/acp_frames/unified/policy-main-live.jsonl b/test/fixtures/acp_frames/unified/policy-main-live.jsonl
 new file mode 100644
-index 0000000..2551621
+index 00000000..25516214
 --- /dev/null
 +++ b/test/fixtures/acp_frames/unified/policy-main-live.jsonl
 @@ -0,0 +1,31 @@
@@ -3391,7 +3511,7 @@ index 0000000..2551621
 +{"jsonrpc": "2.0", "id": 12, "method": "_kiro_unified/hook", "params": {"sessionId": "08c8982b-f4b8-4b9d-8ce9-88912fcbf2c5", "event": "agentSpawn", "tool": "", "arguments": {"agent": "qa"}, "result": ""}}
 diff --git a/test/fixtures/acp_frames/unified/side-steer-eviction-live.expected.json b/test/fixtures/acp_frames/unified/side-steer-eviction-live.expected.json
 new file mode 100644
-index 0000000..b46e591
+index 00000000..b46e5918
 --- /dev/null
 +++ b/test/fixtures/acp_frames/unified/side-steer-eviction-live.expected.json
 @@ -0,0 +1,799 @@
@@ -4196,7 +4316,7 @@ index 0000000..b46e591
 +]
 diff --git a/test/fixtures/acp_frames/unified/side-steer-eviction-live.jsonl b/test/fixtures/acp_frames/unified/side-steer-eviction-live.jsonl
 new file mode 100644
-index 0000000..3e2bc99
+index 00000000..3e2bc99d
 --- /dev/null
 +++ b/test/fixtures/acp_frames/unified/side-steer-eviction-live.jsonl
 @@ -0,0 +1,37 @@
@@ -4239,7 +4359,7 @@ index 0000000..3e2bc99
 +{"jsonrpc": "2.0", "id": 16, "error": {"code": -32603, "message": "Unknown session."}}
 diff --git a/test/fixtures/acp_frames/unified/worker-policy-live.expected.json b/test/fixtures/acp_frames/unified/worker-policy-live.expected.json
 new file mode 100644
-index 0000000..66b190f
+index 00000000..66b190f3
 --- /dev/null
 +++ b/test/fixtures/acp_frames/unified/worker-policy-live.expected.json
 @@ -0,0 +1,335 @@
@@ -4580,7 +4700,7 @@ index 0000000..66b190f
 +]
 diff --git a/test/fixtures/acp_frames/unified/worker-policy-live.jsonl b/test/fixtures/acp_frames/unified/worker-policy-live.jsonl
 new file mode 100644
-index 0000000..5cc3cfa
+index 00000000..5cc3cfa9
 --- /dev/null
 +++ b/test/fixtures/acp_frames/unified/worker-policy-live.jsonl
 @@ -0,0 +1,18 @@
@@ -4603,7 +4723,7 @@ index 0000000..5cc3cfa
 +{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "9b6ea855-9224-487c-819d-1dd8f123c650", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Worker MCP verified"}}}}
 +{"jsonrpc": "2.0", "id": 26, "method": "_kiro_unified/hook", "params": {"sessionId": "9b6ea855-9224-487c-819d-1dd8f123c650", "event": "stop", "tool": "", "arguments": {}, "result": "Worker MCP verified"}}
 diff --git a/test/test_acp_harness_contract.py b/test/test_acp_harness_contract.py
-index 2209136..be36c61 100644
+index 2209136e..be36c61a 100644
 --- a/test/test_acp_harness_contract.py
 +++ b/test/test_acp_harness_contract.py
 @@ -41,6 +41,7 @@ from kiro_crew.acp.types import (
@@ -4663,10 +4783,10 @@ index 2209136..be36c61 100644
      assert f"{launch.binary} not found" in message
 diff --git a/test/test_acp_unified.py b/test/test_acp_unified.py
 new file mode 100644
-index 0000000..5ee5bb8
+index 00000000..1b73658e
 --- /dev/null
 +++ b/test/test_acp_unified.py
-@@ -0,0 +1,572 @@
+@@ -0,0 +1,593 @@
 +"""Common-runtime host contract, with no provider or external process calls."""
 +
 +import asyncio
@@ -4701,7 +4821,7 @@ index 0000000..5ee5bb8
 +
 +def test_provider_credentials_are_absent_from_the_tool_runtime():
 +    env = {"OPENAI_API_KEY": "synthetic", "GEMINI_API_KEY": "synthetic",
-+           "CREW_UNIFIED_GOOGLE_CLIENT_SECRET": "synthetic", "PATH": "safe"}
++           "CREW_UNIFIED_GOOGLE_CLIENT_SECRET": "synthetic", "OPENCODEX_API_AUTH_TOKEN": "synthetic", "PATH": "safe"}
 +    UnifiedHarness().apply_spawn_env(env)
 +    assert env == {
 +        "PATH": "safe",
@@ -4893,6 +5013,7 @@ index 0000000..5ee5bb8
 +    [
 +        ("claude-login/auto", "claude-login", "auto"),
 +        ("openai-api/vendor/model", "openai-api", "vendor/model"),
++        ("opencodex/google-antigravity/gemini-4-flash", "opencodex", "google-antigravity/gemini-4-flash"),
 +    ],
 +)
 +async def test_broker_returns_only_an_action_from_the_selected_transport(
@@ -5096,8 +5217,9 @@ index 0000000..5ee5bb8
 +    config.agent.sandbox_readonly_paths = [str(path) for path in UnifiedHarness._runtime_paths()]
 +    selected = tmp_path / "pinned-codex"
 +    monkeypatch.setenv("KIRO_CODEX_INFERENCE_BIN", str(selected))
-+    with pytest.raises(ValueError, match="pinned-codex"):
++    with pytest.raises(ValueError, match="sandbox_readonly_paths") as rejected:
 +        UnifiedHarness._require_protected_runtime()
++    assert str(selected.parent) in str(rejected.value)
 +    config.agent.sandbox_readonly_paths.append(str(tmp_path))
 +    UnifiedHarness._require_protected_runtime()
 +
@@ -5239,8 +5361,27 @@ index 0000000..5ee5bb8
 +        _resolve_effort=lambda: resolved,
 +    )
 +    assert _harness_session_options(provider)["reasoning_effort"] == expected
++
++
++@pytest.mark.asyncio
++async def test_opencodex_transport_never_resolves_unrelated_vault_entries(monkeypatch, tmp_path):
++    import kiro_unified.providers as providers
++    from kiro_crew.acp.unified_inference import infer
++    @dataclass
++    class Action:
++        text: str = "synthetic"
++        tool: str | None = None
++        arguments: dict | None = None
++    selected=[]
++    generate=AsyncMock(return_value=Action())
++    monkeypatch.setattr(providers,"make_provider",lambda route,**kwargs:selected.append((route,kwargs)) or SimpleNamespace(generate=generate))
++    monkeypatch.setattr("kiro_crew.acp.unified_inference._credentials",lambda:pytest.fail("OpenCodex must not read unrelated Vault credentials"))
++    model="opencodex/google-antigravity/gemini-4-flash"
++    params={"model":model,"cwd":str(tmp_path),"messages":[{"role":"user","content":"Synthetic"}],"tools":[]}
++    assert (await infer(params,model=model,cwd=str(tmp_path)))["text"]=="synthetic"
++    assert selected==[("opencodex",{"credentials":{}})]
 diff --git a/test/test_claude_shared_runtime.py b/test/test_claude_shared_runtime.py
-index a79853d..1ff7082 100644
+index a79853d3..1ff70827 100644
 --- a/test/test_claude_shared_runtime.py
 +++ b/test/test_claude_shared_runtime.py
 @@ -502,6 +502,7 @@ def test_a_claude_chat_takes_the_runtime_arm_only_with_a_placement(tmp_path, mon
@@ -5252,7 +5393,7 @@ index a79853d..1ff7082 100644
          "side_read_only": True,
          "include_memory": False,
 diff --git a/test/test_harness_parity.py b/test/test_harness_parity.py
-index 3cf0ab3..d85b623 100644
+index 3cf0ab34..d85b623a 100644
 --- a/test/test_harness_parity.py
 +++ b/test/test_harness_parity.py
 @@ -41,6 +41,7 @@ from kiro_crew.acp.types import (
@@ -5289,8 +5430,109 @@ index 3cf0ab3..d85b623 100644
      )
      assert ACP_BACKENDS_MATE_WORKER_KIT <= ACP_BACKENDS_MEMBER_CAPABILITIES
      assert ACP_BACKEND_KIRO not in ACP_BACKENDS_MATE_WORKER_KIT
+diff --git a/test/test_mcp_core_spawn_sub_agents.py b/test/test_mcp_core_spawn_sub_agents.py
+index a1e773e3..8a447803 100644
+--- a/test/test_mcp_core_spawn_sub_agents.py
++++ b/test/test_mcp_core_spawn_sub_agents.py
+@@ -160,9 +160,8 @@ class TestDeferredSubmission:
+ 
+     def test_a_member_keeps_only_its_two_fields_while_parked(self, monkeypatch):
+         """The parked step retains every member until it is submitted, so the
+-        handler copies only ``prompt`` and ``agent_or_mode`` (clamped) into the
+-        step; any other key the caller sent is dropped, not retained and not
+-        refused -- the advertised schema never promised to refuse it."""
++        handler copies only supported ``prompt`` and ``agent_or_mode``
++        fields, clamped; unknown fields are refused in separate pin tests."""
+         from kiro_crew.validation import MAX_MEDIUM_STRING, MAX_SHORT_STRING
+ 
+         post = MagicMock(return_value={"id": "a1"})
+@@ -172,10 +171,10 @@ class TestDeferredSubmission:
+         from kiro_crew.validation import SPAWN_SUB_AGENTS_SCHEMA, validate_tool_args
+ 
+         agents = [
+-            {"prompt": "p" * 50_000, "agent_or_mode": "m" * 5_000, "extra": {"payload": "x" * 1024}},
+-            {"prompt": "do work", "name": "ignored"},
++            {"prompt": "p" * 50_000, "agent_or_mode": "m" * 5_000},
++            {"prompt": "do work"},
+         ]
+-        # The advertised schema accepts the member as it always did.
++        # Valid members retain the existing bounded parking behavior.
+         cleaned = validate_tool_args({"agents": agents}, SPAWN_SUB_AGENTS_SCHEMA)
+         step = spawn_sub_agents("spawn_sub_agents", cleaned)
+         assert isinstance(step, _SubAgentsStep)
+diff --git a/test/test_spawn_sub_agents_pins.py b/test/test_spawn_sub_agents_pins.py
+new file mode 100644
+index 00000000..869c3392
+--- /dev/null
++++ b/test/test_spawn_sub_agents_pins.py
+@@ -0,0 +1,65 @@
++"""Inline children retain explicit transport pins across deferred submission."""
++from unittest.mock import MagicMock
++
++import pytest
++
++from kiro_crew import mcp_core
++from kiro_crew.mcp_tools.spawn import _SubAgentsStep, spawn_sub_agents
++from kiro_crew.validation import SPAWN_RUN_SCHEMA, SPAWN_SUB_AGENTS_SCHEMA, validate_tool_args
++from kiro_crew.validation_parts.field_engine import ValidationError
++
++
++@pytest.fixture
++def spawn_boundary(monkeypatch):
++    post=MagicMock(side_effect=[{'id':'child-one'},{'id':'child-two'}])
++    monkeypatch.setattr(mcp_core,'_post',post)
++    monkeypatch.setattr(mcp_core,'sel',MagicMock())
++    monkeypatch.setattr(mcp_core,'_resolve_session_key',lambda:'dashboard:synthetic-parent')
++    return post
++
++
++def test_inline_child_keeps_pins_context_and_parent_admission_boundary(spawn_boundary):
++    pins={'backend':'unified','model':'antigravity-oauth/gemini-3.8-flash-low','reasoning_effort':'','max_turns':8}
++    step=spawn_sub_agents('spawn_sub_agents',{'agents':[{'agent_or_mode':'reviewer','prompt':'First synthetic task'},{'agent_or_mode':'coder','prompt':'Second synthetic task'}], 'cwd':'/workspace/synthetic','include_memory':False,**pins})
++    assert isinstance(step,_SubAgentsStep)
++    spawn_boundary.assert_not_called()
++    assert step.step() is None
++    assert step.step() is None
++    assert spawn_boundary.call_count==2
++    for index,call in enumerate(spawn_boundary.call_args_list):
++        path,body=call.args
++        assert path=='/api/spawn'
++        assert {key:body[key] for key in pins}==pins
++        assert body['agent']==('reviewer','coder')[index]
++        assert body['parent_session']=='dashboard:synthetic-parent'
++        assert body['include_memory'] is False and body['cwd']=='/workspace/synthetic'
++        assert body['call_id']==step.call_id
++    assert step.phase=='poll' and step.agents_input==[]
++
++
++def test_omitted_pins_keep_existing_defaults_and_explicit_zero_is_retained(spawn_boundary):
++    step=spawn_sub_agents('spawn_sub_agents',{'agents':[{'prompt':'Synthetic'}]})
++    step.step()
++    assert not {'backend','model','reasoning_effort','max_turns'} & spawn_boundary.call_args.args[1].keys()
++    step=spawn_sub_agents('spawn_sub_agents',{'agents':[{'prompt':'Synthetic'}],'max_turns':0})
++    step.step()
++    assert spawn_boundary.call_args.args[1]['max_turns']==0
++
++
++@pytest.mark.parametrize('field',['backend','model','reasoning_effort','max_turns','other'])
++def test_per_entry_fields_are_refused_before_submission(spawn_boundary,field):
++    reply=spawn_sub_agents('spawn_sub_agents',{'agents':[{'prompt':'Synthetic',field:'ignored-would-be-dangerous'}]})
++    assert isinstance(reply,str) and 'batch-wide top-level' in reply
++    spawn_boundary.assert_not_called()
++
++
++@pytest.mark.parametrize('pin,value',[('backend','../unified'),('model','bad model'),('reasoning_effort','unsupported-effort'),('max_turns',-1),('max_turns',999999),('max_turns',True)])
++def test_inline_pins_use_same_spawn_run_validation(pin,value):
++    args={'agents':[{'prompt':'Synthetic'}],pin:value}
++    with pytest.raises(ValidationError):validate_tool_args(args,SPAWN_SUB_AGENTS_SCHEMA)
++
++
++def test_pin_constraints_are_the_same_fields_as_spawn_run():
++    source={field.name:field for field in SPAWN_RUN_SCHEMA.fields}
++    inline={field.name:field for field in SPAWN_SUB_AGENTS_SCHEMA.fields}
++    assert all(inline[name] is source[name] for name in ('backend','model','reasoning_effort','max_turns'))
 diff --git a/website/src/api/acpBackend.test.ts b/website/src/api/acpBackend.test.ts
-index ba92098..7e9f574 100644
+index ba920983..7e9f574a 100644
 --- a/website/src/api/acpBackend.test.ts
 +++ b/website/src/api/acpBackend.test.ts
 @@ -166,6 +166,8 @@ describe('acpBackendName / acpBackendShortName', () => {
@@ -5303,7 +5545,7 @@ index ba92098..7e9f574 100644
  })
  
 diff --git a/website/src/api/acpBackend.ts b/website/src/api/acpBackend.ts
-index a85e50c..fdc2fe6 100644
+index a85e50c5..fdc2fe61 100644
 --- a/website/src/api/acpBackend.ts
 +++ b/website/src/api/acpBackend.ts
 @@ -29,6 +29,7 @@ export const KIRO_HARNESS_BACKENDS: readonly string[] = [ACP_BACKEND_KIRO, ACP_B
@@ -5323,7 +5565,7 @@ index a85e50c..fdc2fe6 100644
      case 'copilot': return i18nT('pages.developer.agentBackendTab.copilot')
      case 'deepseek': return i18nT('pages.developer.agentBackendTab.deepseek')
 diff --git a/website/src/i18n/locales/bn.json b/website/src/i18n/locales/bn.json
-index 16e4ad1..2faccd7 100644
+index 16e4ad1c..2faccd74 100644
 --- a/website/src/i18n/locales/bn.json
 +++ b/website/src/i18n/locales/bn.json
 @@ -15635,6 +15635,7 @@
@@ -5335,7 +5577,7 @@ index 16e4ad1..2faccd7 100644
          "crewmate_harness_legacy": "Bots config.json-এর agent.member_acp_backend দিয়ে ঠিক করা {{harness}}-এ চলে। এই সেটিং এখানের বাছাইয়ের চেয়ে এগিয়ে।",
          "crewmate_harness_fallback": "Bots {{settings}}-এ চলতে পারে না, তাই তারা {{harness}}-এ চলে। প্রতিটি Bot তার সেটিংসে নিজের harness ঠিক করতে পারে।",
 diff --git a/website/src/i18n/locales/de.json b/website/src/i18n/locales/de.json
-index 4cf0141..4615695 100644
+index 4cf01416..4615695a 100644
 --- a/website/src/i18n/locales/de.json
 +++ b/website/src/i18n/locales/de.json
 @@ -15635,6 +15635,7 @@
@@ -5347,7 +5589,7 @@ index 4cf0141..4615695 100644
          "crewmate_harness_legacy": "Bots laufen auf {{harness}}, festgelegt durch agent.member_acp_backend in config.json. Diese Einstellung hat Vorrang vor dem hier gewählten Harness.",
          "crewmate_harness_fallback": "Bots können nicht auf {{settings}} laufen, daher laufen sie stattdessen auf {{harness}}. Ein Bot kann in seinen Einstellungen einen eigenen Harness festlegen.",
 diff --git a/website/src/i18n/locales/en-XA.json b/website/src/i18n/locales/en-XA.json
-index 4cead44..0b71d5a 100644
+index 4cead448..0b71d5a2 100644
 --- a/website/src/i18n/locales/en-XA.json
 +++ b/website/src/i18n/locales/en-XA.json
 @@ -15096,7 +15096,8 @@
@@ -5361,7 +5603,7 @@ index 4cead44..0b71d5a 100644
        "debugToolsTab": {
          "overlays_the_chat_with_live_scroll_and_anchor_dia": "[Øṽèŕĺàýş ţĥè çĥàţ ẁìţĥ ĺìṽè şçŕøĺĺ àñð àñçĥøŕ ðìàğñøşţìçş ····················]",
 diff --git a/website/src/i18n/locales/en.manual.json b/website/src/i18n/locales/en.manual.json
-index 04b66ea..4b50ad6 100644
+index 04b66ea0..4b50ad6e 100644
 --- a/website/src/i18n/locales/en.manual.json
 +++ b/website/src/i18n/locales/en.manual.json
 @@ -10916,7 +10916,8 @@
@@ -5375,7 +5617,7 @@ index 04b66ea..4b50ad6 100644
      },
      "appPage": {
 diff --git a/website/src/i18n/locales/es.json b/website/src/i18n/locales/es.json
-index ba8a6fc..dfdca3d 100644
+index ba8a6fc8..dfdca3d6 100644
 --- a/website/src/i18n/locales/es.json
 +++ b/website/src/i18n/locales/es.json
 @@ -16042,6 +16042,7 @@
@@ -5387,7 +5629,7 @@ index ba8a6fc..dfdca3d 100644
          "crewmate_harness_legacy": "Los Bots se ejecutan en {{harness}}, definido por agent.member_acp_backend en config.json. Ese ajuste tiene prioridad sobre el harness elegido aquí.",
          "crewmate_harness_fallback": "Los Bots no pueden ejecutarse en {{settings}}, así que se ejecutan en {{harness}}. Cada Bot puede fijar su propio harness en su configuración.",
 diff --git a/website/src/i18n/locales/fr.json b/website/src/i18n/locales/fr.json
-index b4cffa5..356289a 100644
+index b4cffa5f..356289a7 100644
 --- a/website/src/i18n/locales/fr.json
 +++ b/website/src/i18n/locales/fr.json
 @@ -16042,6 +16042,7 @@
@@ -5399,7 +5641,7 @@ index b4cffa5..356289a 100644
          "crewmate_harness_legacy": "Les Bots tournent sur {{harness}}, défini par agent.member_acp_backend dans config.json. Ce réglage l’emporte sur le harness choisi ici.",
          "crewmate_harness_fallback": "Les Bots ne peuvent pas tourner sur {{settings}}, donc ils tournent sur {{harness}}. Chaque Bot peut fixer son propre harness dans ses réglages.",
 diff --git a/website/src/i18n/locales/hi.json b/website/src/i18n/locales/hi.json
-index 658d644..c3f8ac7 100644
+index 658d644b..c3f8ac7b 100644
 --- a/website/src/i18n/locales/hi.json
 +++ b/website/src/i18n/locales/hi.json
 @@ -15635,6 +15635,7 @@
@@ -5411,7 +5653,7 @@ index 658d644..c3f8ac7 100644
          "crewmate_harness_legacy": "Bots config.json में agent.member_acp_backend से तय {{harness}} पर चलते हैं। यह सेटिंग यहाँ चुने harness से ऊपर है।",
          "crewmate_harness_fallback": "Bots {{settings}} पर नहीं चल सकते, इसलिए वे {{harness}} पर चलते हैं। हर Bot अपनी सेटिंग्स में अपना harness तय कर सकता है।",
 diff --git a/website/src/i18n/locales/it.json b/website/src/i18n/locales/it.json
-index 03ee57b..8d9a544 100644
+index 03ee57b5..8d9a5442 100644
 --- a/website/src/i18n/locales/it.json
 +++ b/website/src/i18n/locales/it.json
 @@ -16042,6 +16042,7 @@
@@ -5423,7 +5665,7 @@ index 03ee57b..8d9a544 100644
          "crewmate_harness_legacy": "I Bot girano su {{harness}}, impostato da agent.member_acp_backend in config.json. Questa impostazione prevale sull’harness scelto qui.",
          "crewmate_harness_fallback": "I Bot non possono girare su {{settings}}, quindi girano su {{harness}}. Ogni Bot può fissare il proprio harness nelle sue impostazioni.",
 diff --git a/website/src/i18n/locales/ja.json b/website/src/i18n/locales/ja.json
-index f72af26..e9524137 100644
+index f72af26e..e9524137 100644
 --- a/website/src/i18n/locales/ja.json
 +++ b/website/src/i18n/locales/ja.json
 @@ -15228,6 +15228,7 @@
@@ -5435,7 +5677,7 @@ index f72af26..e9524137 100644
          "crewmate_harness_legacy": "Bot は config.json の agent.member_acp_backend で指定された {{harness}} で動きます。この設定はここでの選択より優先されます。",
          "crewmate_harness_fallback": "Bot は {{settings}} で動けないため、代わりに {{harness}} で動きます。Bot ごとに設定でハーネスを固定できます。",
 diff --git a/website/src/i18n/locales/ko.json b/website/src/i18n/locales/ko.json
-index 81d1fc4..4f59b15 100644
+index 81d1fc4f..4f59b152 100644
 --- a/website/src/i18n/locales/ko.json
 +++ b/website/src/i18n/locales/ko.json
 @@ -15228,6 +15228,7 @@
@@ -5447,7 +5689,7 @@ index 81d1fc4..4f59b15 100644
          "crewmate_harness_legacy": "Bot은 config.json의 agent.member_acp_backend로 정해진 {{harness}}에서 실행됩니다. 이 설정이 여기서 고른 하네스보다 우선합니다.",
          "crewmate_harness_fallback": "Bot은 {{settings}}에서 실행할 수 없어 대신 {{harness}}에서 실행됩니다. 각 Bot은 자체 설정에서 하네스를 고정할 수 있습니다.",
 diff --git a/website/src/i18n/locales/pt.json b/website/src/i18n/locales/pt.json
-index e46348c..30bf322 100644
+index e46348cc..30bf3222 100644
 --- a/website/src/i18n/locales/pt.json
 +++ b/website/src/i18n/locales/pt.json
 @@ -16042,6 +16042,7 @@
@@ -5459,7 +5701,7 @@ index e46348c..30bf322 100644
          "crewmate_harness_legacy": "Os Bots rodam em {{harness}}, definido por agent.member_acp_backend em config.json. Essa configuração vale mais que o harness escolhido aqui.",
          "crewmate_harness_fallback": "Os Bots não podem rodar em {{settings}}, então rodam em {{harness}}. Cada Bot pode fixar o próprio harness nas configurações.",
 diff --git a/website/src/i18n/locales/ru.json b/website/src/i18n/locales/ru.json
-index 0e0e2cb..3d69dc7 100644
+index 0e0e2cbc..3d69dc7d 100644
 --- a/website/src/i18n/locales/ru.json
 +++ b/website/src/i18n/locales/ru.json
 @@ -16449,6 +16449,7 @@
@@ -5471,7 +5713,7 @@ index 0e0e2cb..3d69dc7 100644
          "crewmate_harness_legacy": "Bots работают на {{harness}}, заданном agent.member_acp_backend в config.json. Эта настройка важнее выбора здесь.",
          "crewmate_harness_fallback": "Bots не могут работать на {{settings}}, поэтому работают на {{harness}}. Каждый Bot может закрепить свой harness в настройках.",
 diff --git a/website/src/i18n/locales/zh-CN.json b/website/src/i18n/locales/zh-CN.json
-index 129ea14..046ba5a 100644
+index 129ea14e..046ba5a4 100644
 --- a/website/src/i18n/locales/zh-CN.json
 +++ b/website/src/i18n/locales/zh-CN.json
 @@ -15228,6 +15228,7 @@
@@ -5483,7 +5725,7 @@ index 129ea14..046ba5a 100644
          "crewmate_harness_legacy": "Bot 运行在 {{harness}} 上，由 config.json 中的 agent.member_acp_backend 设定。该设置优先于此处选择的运行环境。",
          "crewmate_harness_fallback": "Bot 无法运行在 {{settings}} 上，因此改为运行在 {{harness}} 上。每个 Bot 可以在自己的设置中固定运行环境。",
 diff --git a/website/src/test/AgentBackendTab.test.tsx b/website/src/test/AgentBackendTab.test.tsx
-index 2c3ae85..8e44641 100644
+index 2c3ae854..8e44641e 100644
 --- a/website/src/test/AgentBackendTab.test.tsx
 +++ b/website/src/test/AgentBackendTab.test.tsx
 @@ -172,6 +172,14 @@ describe('AgentBackendTab list', () => {
@@ -5502,7 +5744,7 @@ index 2c3ae85..8e44641 100644
      // The whole point of reading the option set from the server: an edition that
      // registers a harness lights it up with no frontend change.
 diff --git a/website/src/test/ModelDropdownList.displayName.test.tsx b/website/src/test/ModelDropdownList.displayName.test.tsx
-index 20eb938..71b3a89 100644
+index 20eb9383..71b3a891 100644
 --- a/website/src/test/ModelDropdownList.displayName.test.tsx
 +++ b/website/src/test/ModelDropdownList.displayName.test.tsx
 @@ -6,11 +6,21 @@

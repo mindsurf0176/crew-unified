@@ -22,7 +22,7 @@ def test_catalog_has_explicit_independent_oauth_route(capsys):
     assert cli.main(["providers", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert {item["route"] for item in report["providers"]} == {
-        "codex-login", "claude-login", "gemini-login", "antigravity-oauth", "openai-api", "anthropic-api", "gemini-api"}
+        "codex-login", "claude-login", "gemini-login", "antigravity-oauth", "opencodex", "openai-api", "anthropic-api", "gemini-api"}
 
 
 def test_optional_routes_do_not_fail_default_doctor(capsys):

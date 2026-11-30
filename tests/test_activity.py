@@ -8,6 +8,9 @@ import pytest
 from kiro_unified.activity import ActivityStore, observe_provider, result_record, classify_error
 from kiro_unified.providers import Action
 
+TRANSPORT = {'operation': 'inference', 'phase': 'response_headers', 'error_class': 'read_error',
+             'attempt': 1, 'retried': False, 'recovered': False, 'pre_send_failure': False}
+
 
 def test_metadata_allowlist_redacts_arbitrary_fields_and_sums_known_usage(tmp_path):
     store = ActivityStore(tmp_path / 'home')
@@ -125,3 +128,114 @@ def test_structured_provider_error_code_wins_over_generic_boilerplate():
     error = RuntimeError('HTTP400; checkconnection,quotaandmodelaccess')
     error.code = 'auth_required'
     assert classify_error(error) == 'auth_required'
+
+
+def test_transport_persistence_is_bounded_and_reprojects_untrusted_record_fields(tmp_path):
+    store = ActivityStore(tmp_path / 'home')
+    transport = dict(TRANSPORT, url='PRIVATE', token='PRIVATE', raw_error='PRIVATE' * 100000,
+                     trace={'request': 'PRIVATE'})
+    record = result_record('antigravity-oauth', 'gemini-3-test', code='network_error', latency_ms=3,
+                           auth_binding='a'*64, transport_diagnostics=transport)
+    store.append(record)
+    assert len(store.path.read_bytes()) < 2048
+    saved = store.snapshot()['records'][0]
+    assert saved['transport_diagnostics'] == TRANSPORT and saved['auth_binding'] == 'a'*64
+    # Apply the same projection when existing owner-controlled records are read.
+    raw = json.loads(store.path.read_text())
+    raw[0]['transport_diagnostics']['raw_error'] = 'PRIVATE persisted URL/token'
+    store.path.write_text(json.dumps(raw))
+    assert store.snapshot()['records'][0]['transport_diagnostics'] == TRANSPORT
+    assert 'PRIVATE' not in json.dumps(store.snapshot())
+
+
+@pytest.mark.parametrize('field,value', [
+    ('operation', 'PRIVATE'), ('phase', 'https://PRIVATE'), ('error_class', 'RawException: PRIVATE'),
+    ('attempt', True), ('attempt', 3), ('retried', 'false'), ('recovered', 1), ('pre_send_failure', None),
+])
+def test_untrusted_transport_values_are_omitted_instead_of_echoed(field,value):
+    record = result_record('antigravity-oauth','gemini-3-test',code='network_error',latency_ms=0,
+                           transport_diagnostics=dict(TRANSPORT, **{field:value}))
+    assert record['transport_diagnostics'] is None and 'PRIVATE' not in json.dumps(record)
+
+
+@pytest.mark.asyncio
+async def test_observer_records_error_transport_metadata_without_raw_exception(tmp_path):
+    from kiro_unified.providers import ProviderError
+    class Failing:
+        latest_transport = None
+        async def generate(self,*args,**kwargs):
+            error = ProviderError('PRIVATE error response',code='network_error')
+            error.transport_diagnostics = dict(TRANSPORT, exception='PRIVATE', token='PRIVATE')
+            raise error
+    wrapped = observe_provider(Failing(),'antigravity-oauth',tmp_path/'home')
+    with pytest.raises(ProviderError):
+        await wrapped.generate([],[],model='gemini-3-test',cwd=str(tmp_path))
+    saved = ActivityStore(tmp_path/'home').snapshot()['records'][0]
+    assert saved['code']=='network_error' and saved['transport_diagnostics']==TRANSPORT
+    assert 'PRIVATE' not in json.dumps(saved)
+
+
+@pytest.mark.asyncio
+async def test_observer_preserves_safe_recovery_diagnostic_on_success(tmp_path):
+    recovered = dict(TRANSPORT,phase='connect',error_class='connect_error',attempt=2,
+                     retried=True,recovered=True,pre_send_failure=True)
+    class Provider:
+        latest_transport = dict(recovered,raw_error='PRIVATE')
+        async def generate(self,*args,**kwargs):return Action(text='PRIVATE model text')
+    wrapped = observe_provider(Provider(),'antigravity-oauth',tmp_path/'home')
+    await wrapped.generate([],[],model='gemini-3-test',cwd=str(tmp_path))
+    saved = ActivityStore(tmp_path/'home').snapshot()['records'][0]
+    assert saved['status']=='success' and saved['transport_diagnostics']==recovered
+    assert saved['usage'] is None and 'PRIVATE' not in json.dumps(saved)
+
+
+def test_independent_activity_stores_preserve_all_concurrent_appends(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    home = tmp_path/'home'
+    stores = [ActivityStore(home) for _ in range(4)]
+    barrier = threading.Barrier(len(stores))
+    def append(index):
+        barrier.wait(timeout=30)
+        for number in range(4):
+            stores[index].append(result_record('codex-login','auto',code='ok',latency_ms=0,
+                                               identifier=f'worker-{index}-{number}'))
+    with ThreadPoolExecutor(max_workers=len(stores)) as pool:
+        futures = [pool.submit(append,index) for index in range(len(stores))]
+        for future in futures:future.result(timeout=30)
+    saved = ActivityStore(home).snapshot()
+    assert saved['summary']['requests']==16
+    assert {r['id'] for r in saved['records']}=={f'worker-{i}-{n}' for i in range(4) for n in range(4)}
+
+
+@pytest.mark.parametrize('sentinel',[b'',b'x',b'wrong',b'\0extra'])
+def test_activity_lock_refuses_corrupt_sentinel_without_changing_records(tmp_path,monkeypatch,sentinel):
+    import kiro_unified.activity as activity
+    from types import SimpleNamespace
+    from kiro_unified.private_storage import create_private
+    ticks = iter((0, 6, 7, 8))
+    monkeypatch.setattr(activity,'time',SimpleNamespace(monotonic=lambda:next(ticks),sleep=lambda delay:None))
+    store = ActivityStore(tmp_path/'home')
+    create_private(store.lock_path,sentinel)
+    with pytest.raises(ValueError):store.snapshot()
+    assert not store.path.exists()
+
+
+def test_activity_lock_still_refuses_hardlinked_lock_file(tmp_path):
+    import os
+    from kiro_unified.private_storage import create_private
+    store = ActivityStore(tmp_path/'home')
+    create_private(store.lock_path,b'\0')
+    os.link(store.lock_path,store.directory/'lock-alias')
+    with pytest.raises(ValueError):store.snapshot()
+
+
+def test_activity_bootstrap_never_retries_private_storage_validation_failure(tmp_path,monkeypatch):
+    import kiro_unified.activity as activity
+    store=ActivityStore(tmp_path/'home');attempts=[]
+    def rejected(*args,**kwargs):
+        attempts.append(1)
+        raise ValueError('Unsafe private storage')
+    monkeypatch.setattr(activity,'create_private',rejected)
+    with pytest.raises(ValueError):store.snapshot()
+    assert attempts==[1]

@@ -48,6 +48,8 @@ class DashboardStore:
         key = payload.get('api_key', '')
         if not isinstance(key, str) or len(key) > 16384 or any(ord(c) < 32 for c in key):
             raise ValueError('Invalid API key value.')
+        if key and route == 'opencodex':
+            raise ValueError('Configure the local OpenCodex proxy credential with cru opencodex configure; upstream account keys stay in OpenCodex.')
         if key and not route.endswith('-api'):
             raise ValueError('Login connections do not accept API keys.')
         with self.lock:

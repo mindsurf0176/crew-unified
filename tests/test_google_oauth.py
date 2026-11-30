@@ -500,10 +500,57 @@ async def test_logout_invalidates_snapshot_without_any_refresh(manager):
         await manager.set_project('old-project', binding=old['binding'])
 
 
-async def test_corrupt_lock_sentinel_refused_after_lock_acquisition(manager):
+@pytest.mark.parametrize('sentinel',[b'broken',b'x'])
+async def test_corrupt_lock_sentinel_refused_after_lock_acquisition(manager,sentinel):
     from kiro_unified.private_storage import create_private, private_directory
     private_directory(manager.directory)
-    create_private(manager.lock_path, b'broken')
+    create_private(manager.lock_path, sentinel)
     with pytest.raises(OAuthError) as caught:
         await manager.access_token()
     assert caught.value.code == 'unsafe_storage'
+
+
+def test_two_managers_refresh_once_with_concurrent_cold_lock_creation(manager):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    seed(manager,expired=True,project_id='synthetic-project')
+    calls=[];barrier=threading.Barrier(2);guard=threading.Lock()
+    async def handler(request):
+        assert str(request.url)==TOKEN_ENDPOINT
+        with guard:calls.append(1)
+        return httpx.Response(200,json=token_reply())
+    transport=httpx.MockTransport(handler)
+    managers=[GoogleOAuthManager(manager.home,manager.config,http_transport=transport) for _ in range(2)]
+    assert not manager.lock_path.exists()
+    def refresh(index):
+        barrier.wait(timeout=30)
+        return asyncio.run(managers[index].access_token())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(refresh,index) for index in range(2)]
+        assert [future.result(timeout=30) for future in futures]==['synthetic-new-access']*2
+    assert calls==[1] and manager.project_id()=='synthetic-project'
+
+
+async def test_empty_oauth_lock_initialization_is_bounded(manager,monkeypatch):
+    import kiro_unified.google_oauth as module
+    from types import SimpleNamespace
+    private_directory(manager.directory)
+    write_private(manager.lock_path,b'')
+    ticks=iter((0,31,32))
+    monkeypatch.setattr(module,'time',SimpleNamespace(monotonic=lambda:next(ticks)))
+    with pytest.raises(OAuthError) as caught:
+        async with manager._locked():
+            pytest.fail('An uninitialized sentinel must not admit a credential operation')
+    assert caught.value.code=='timeout'
+
+
+async def test_oauth_bootstrap_never_retries_private_storage_validation_failure(manager,monkeypatch):
+    import kiro_unified.google_oauth as module
+    attempts=[]
+    def rejected(*args,**kwargs):
+        attempts.append(1)
+        raise ValueError('Unsafe private storage')
+    monkeypatch.setattr(module,'create_private',rejected)
+    with pytest.raises(OAuthError) as caught:
+        await manager.access_token()
+    assert caught.value.code=='unsafe_storage' and attempts==[1]

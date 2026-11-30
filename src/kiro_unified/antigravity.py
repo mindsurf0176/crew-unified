@@ -106,6 +106,26 @@ def _client_config(path: Path):
         os.close(fd)
 
 
+def _callback_values(value):
+    if not isinstance(value, dict):
+        return None
+    result = {}
+    for name in ('requests', 'accepted', 'rejected'):
+        count = value.get(name)
+        if type(count) is not int or not 0 <= count <= 1_000_000:
+            return None
+        result[name] = count
+    reasons = value.get('reasons')
+    if not isinstance(reasons, dict):
+        return None
+    allowed = {'capacity', 'request_shape', 'callback_target', 'callback_peer', 'request_body',
+               'unexpected_parameters', 'duplicate_parameters', 'state_mismatch', 'issuer_mismatch',
+               'already_handled', 'provider_denied', 'invalid_code', 'malformed_http'}
+    result['reasons'] = {name: reasons[name] for name in sorted(allowed) if name in reasons
+                         and type(reasons[name]) is int and 0 <= reasons[name] <= 1_000_000}
+    return result
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='crew-unified antigravity')
     parser.add_argument('command', nargs='?', choices=['status', 'login', 'configure', 'models', 'setup'], default='status')
@@ -160,10 +180,24 @@ def main(argv=None) -> int:
         print(json.dumps(report, ensure_ascii=True, allow_nan=False))
         return 0 if args.command == 'configure' or report.get('authenticated') or report.get('configured') or report.get('catalog_access') == 'available' else 1
     except (OAuthError, ProviderError) as error:
-        result = {'route': 'antigravity-oauth', 'code': error.code or 'provider_error',
-                  'message': str(error), 'ready': False, 'live_status': 'live_unverified'}
-        if isinstance(error, OAuthError) and error.diagnostics:
-            result['callback_diagnostics'] = error.diagnostics
+        from .activity import MESSAGES, classify_error, transport_values
+        oauth_messages = {'auth_cancelled': 'Google OAuth sign-in was cancelled.',
+                          'unsafe_storage': 'Google OAuth storage must be private and owner controlled.',
+                          'timeout': 'The Google operation timed out.',
+                          'setup_required': 'Check the Google OAuth registration, callback port and private storage.',
+                          'auth_required': 'Sign in with cru login for this Crew connection.',
+                          'project_required': 'Run cru antigravity setup to configure this connection project.'}
+        raw_code = getattr(error, 'code', None)
+        code = raw_code if isinstance(raw_code, str) and raw_code in oauth_messages else classify_error(error)
+        result = {'route': 'antigravity-oauth', 'code': code,
+                  'message': oauth_messages.get(code, MESSAGES.get(code, MESSAGES['provider_error'])),
+                  'ready': False, 'live_status': 'live_unverified'}
+        transport = transport_values(getattr(error, 'transport_diagnostics', None))
+        if transport is not None:
+            result['transport_diagnostics'] = transport
+        callback = _callback_values(error.diagnostics) if isinstance(error, OAuthError) else None
+        if callback is not None:
+            result['callback_diagnostics'] = callback
         print(json.dumps(result))
         return 1
     except KeyboardInterrupt:

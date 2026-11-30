@@ -10,6 +10,8 @@ See [Windows setup and limits](windows.md).
 
 | Behavior | Implemented | Evidence |
 | --- | --- | --- |
+| OpenCodex inference layer | Recommended, explicit qualified model | Loopback Responses/actions, isolation and lifecycle fixture tests; live provider acceptance remains account-specific |
+| Registry tool search / inline subagents | Yes | Only already-authorized tools and mounted Core; explicit backend/model pins, dual permission checks |
 | JSON/Markdown agent + declared resources | Yes | Runtime tests, isolated host fixtures |
 | Native tools + MCP policy and approvals | Yes | Runtime/host tests; maintainer live Core and local-context calls |
 | Command hooks and lifecycle events | Supported forms | Runtime/host tests; not every Kiro hook type |

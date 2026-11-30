@@ -36,6 +36,15 @@ ONBOARD_METADATA = {'ide_type': 'ANTIGRAVITY', 'ide_name': 'antigravity', 'ide_v
 REQUEST_TIMEOUT = 120
 SETUP_ATTEMPTS = 20
 SETUP_POLL_SECONDS = 1
+CONNECT_ATTEMPTS = 2
+_OPERATIONS = {PROJECT_URL: 'project', INFERENCE_URL: 'inference', MODELS_URL: 'catalog', ONBOARD_URL: 'setup'}
+_TRACE_PHASES = {
+    'connection.connect_tcp': 'connect', 'connection.start_tls': 'tls',
+    'http11.send_request_headers': 'send_headers', 'http2.send_request_headers': 'send_headers',
+    'http11.send_request_body': 'send_body', 'http2.send_request_body': 'send_body',
+    'http11.receive_response_headers': 'response_headers', 'http2.receive_response_headers': 'response_headers',
+    'http11.receive_response_body': 'response_body', 'http2.receive_response_body': 'response_body',
+}
 _DISABLED_MESSAGE = 'this service has been disabled in this account for violation of terms of service'
 
 
@@ -60,8 +69,19 @@ def _failure(response: httpx.Response, payload: dict) -> ProviderError:
         code = error.get('status')
         # Read only to classify; never relay the remote message or credential.
         if code == 'ACCOUNT_DISABLED' or (isinstance(message, str) and _DISABLED_MESSAGE in ' '.join(message.casefold().split())):
-            return ProviderError('Google has disabled this account for the service. Resolve the account restriction with Google; no retry or fallback was attempted.', code='account_disabled')
+            return ProviderError('Google has disabled this account for the service. Resolve the restriction with Google; disabled-account responses are never retried.', code='account_disabled')
     return _provider_http_error(httpx.Response(response.status_code, json=payload), 'antigravity-oauth')
+
+
+def _transport_class(error: httpx.HTTPError) -> str:
+    for kind, name in ((httpx.ConnectTimeout, 'connect_timeout'), (httpx.ConnectError, 'connect_error'),
+            (httpx.ReadTimeout, 'read_timeout'), (httpx.ReadError, 'read_error'),
+            (httpx.WriteTimeout, 'write_timeout'), (httpx.WriteError, 'write_error'),
+            (httpx.PoolTimeout, 'pool_timeout'), (httpx.ProtocolError, 'protocol_error'),
+            (httpx.ProxyError, 'proxy_error')):
+        if isinstance(error, kind):
+            return name
+    return 'transport_error'
 
 
 class AntigravityProvider(Provider):
@@ -72,6 +92,7 @@ class AntigravityProvider(Provider):
     def __init__(self, token_manager: TokenManager, *, client: httpx.AsyncClient | None = None):
         self.token_manager, self.client = token_manager, client
         self.latest_usage = None
+        self.latest_transport = None
 
     async def _validate_snapshot(self, snapshot):
         if snapshot is not None:
@@ -83,35 +104,75 @@ class AntigravityProvider(Provider):
     async def _post(self, client: httpx.AsyncClient, url: str, token: str, body: dict, *, snapshot=None) -> dict:
         if url not in (PROJECT_URL, INFERENCE_URL, MODELS_URL, ONBOARD_URL):
             raise ProviderError('The Google transport endpoint is not permitted.', code='provider_error')
-        await self._validate_snapshot(snapshot)
         user_agent = CLI_USER_AGENT if url == MODELS_URL or (url == INFERENCE_URL and CLI_WIRE_MODEL.fullmatch(str(body.get('model', '')))) else USER_AGENT
         headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
                    'Accept': 'application/json', 'User-Agent': user_agent}
-        try:
-            async with client.stream('POST', url, headers=headers, json=body,
-                                     timeout=REQUEST_TIMEOUT, follow_redirects=False) as response:
-                data = bytearray()
-                async for chunk in response.aiter_bytes():
-                    if len(data) + len(chunk) > MAX_OUTPUT_BYTES:
-                        raise ProviderError('Google returned a response exceeding the size limit.', code='provider_error')
-                    data.extend(chunk)
-                try:
-                    payload = json.loads(data)
-                except (ValueError, UnicodeError):
-                    if response.status_code >= 300:
-                        raise _failure(response, {}) from None
-                    raise ProviderError('Google returned an invalid JSON response.', code='provider_error') from None
-                if not isinstance(payload, dict):
-                    raise ProviderError('Google returned an invalid response shape.', code='provider_error')
-                if response.status_code >= 300 or 'error' in payload:
-                    raise _failure(response, payload)
-                return payload
-        except httpx.HTTPError:
-            raise ProviderError('Crew could not reach the fixed Google service endpoint.', code='network_error') from None
+        recovered = None
+        for attempt in range(1, CONNECT_ATTEMPTS + 1):
+            await self._validate_snapshot(snapshot)
+            trace_state = {'phase': 'unknown', 'sent': False, 'connect_failed': False}
+            async def trace(event, _info, _state=trace_state):
+                # Never inspect/copy trace info: it can contain credentials,
+                # addresses or raw exception messages. Unknown events fail closed.
+                base, _, outcome = event.rpartition('.')
+                phase = _TRACE_PHASES.get(base)
+                if phase is None and outcome == 'started' and base not in {
+                        'connection.close', 'http11.response_closed', 'http2.response_closed'}:
+                    _state['connect_failed'] = False
+                    _state['phase'] = 'unknown'
+                    if base.startswith(('http11.', 'http2.')):
+                        _state['sent'] = True
+                if phase is not None and outcome in {'started', 'failed'}:
+                    _state['phase'] = phase
+                    if outcome == 'started':
+                        _state['connect_failed'] = False
+                        if phase in {'send_headers', 'send_body', 'response_headers', 'response_body'}:
+                            _state['sent'] = True
+                    elif phase in {'connect', 'tls'}:
+                        _state['connect_failed'] = not _state['sent']
+            try:
+                async with client.stream('POST', url, headers=headers, json=body,
+                        timeout=REQUEST_TIMEOUT, follow_redirects=False, extensions={'trace': trace}) as response:
+                    # Receiving a response proves this attempt was sent even if a
+                    # custom transport emitted no HTTPcore trace events.
+                    trace_state.update(phase='response_body', sent=True, connect_failed=False)
+                    data = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(data) + len(chunk) > MAX_OUTPUT_BYTES:
+                            raise ProviderError('Google returned a response exceeding the size limit.', code='provider_error')
+                        data.extend(chunk)
+                    try:
+                        payload = json.loads(data)
+                    except (ValueError, UnicodeError):
+                        if response.status_code >= 300:
+                            raise _failure(response, {}) from None
+                        raise ProviderError('Google returned an invalid JSON response.', code='provider_error') from None
+                    if not isinstance(payload, dict):
+                        raise ProviderError('Google returned an invalid response shape.', code='provider_error')
+                    if response.status_code >= 300 or 'error' in payload:
+                        raise _failure(response, payload)
+                    if recovered is not None:
+                        self.latest_transport = dict(recovered, attempt=attempt, retried=True, recovered=True)
+                    return payload
+            except httpx.HTTPError as error:
+                presend = (isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout))
+                           and trace_state['connect_failed'] and not trace_state['sent'])
+                diagnostic = {'operation': _OPERATIONS[url], 'phase': trace_state['phase'],
+                              'error_class': _transport_class(error), 'attempt': attempt,
+                              'retried': attempt > 1, 'recovered': False, 'pre_send_failure': bool(presend)}
+                if presend and attempt < CONNECT_ATTEMPTS:
+                    recovered = dict(diagnostic)
+                    self.latest_transport = recovered
+                    continue
+                self.latest_transport = diagnostic
+                failure = ProviderError('The Google transport failed. Only a confirmed pre-send connection failure may be retried; other requests are not repeated automatically.', code='network_error')
+                failure.transport_diagnostics = dict(diagnostic)
+                raise failure from None
 
     async def generate(self, messages: list[dict], tools: list[dict], *, model: str,
                        cwd: str, effort: str = '') -> Action:
         self.latest_usage = None
+        self.latest_transport = None
         from .catalog import parse_route
         try:
             if not isinstance(model, str):
@@ -153,6 +214,7 @@ class AntigravityProvider(Provider):
 
     async def _authorized(self, operation):
         # No hard-error retries, account rotation or paid API fallback.
+        self.latest_transport = None
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT):
                 try:
@@ -177,7 +239,7 @@ class AntigravityProvider(Provider):
         except OAuthError as error:
             raise ProviderError(str(error), code=error.code) from None
         except TimeoutError:
-            raise ProviderError('The Google request timed out; no retry or fallback was attempted.', code='provider_error') from None
+            raise ProviderError('The Google operation exceeded its time limit.', code='timeout') from None
 
     async def _cached_project(self, snapshot=None):
         try:

@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from .activity import ActivityStore, ObservedProvider, classify_error, result_record, safe_model
+from .activity import ActivityStore, ObservedProvider, classify_error, result_record, safe_model, transport_values
 from .catalog import parse_route
 
 TEST_TIMEOUT = 45
@@ -34,31 +34,39 @@ async def run_connection_test(profile: dict, *, credentials=None, home: Path | N
     from .providers import make_provider
     route, model = validate_connection(profile)
     started, code, usage, auth_binding = time.monotonic(), 'ok', None, None
+    provider, transport = None, None
     try:
-        if route == 'antigravity-oauth' and provider_factory is None:
-            from .google_oauth import GoogleOAuthManager
-            from .antigravity_provider import AntigravityProvider
-            manager = GoogleOAuthManager(home)
-            auth_binding = (await manager.credential_snapshot())['binding']
-            provider = AntigravityProvider(manager)
-        else:
-            provider = (provider_factory or make_provider)(route, credentials=credentials)
-        if isinstance(provider, ObservedProvider):
-            provider.record_activity = False  # Store the final probe verdict exactly once below.
-        with tempfile.TemporaryDirectory(prefix='crew-connection-test-', dir=os.environ.get('KIRO_UNIFIED_SCRATCH')) as work:
-            async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout):
+            if route == 'antigravity-oauth' and provider_factory is None:
+                from .google_oauth import GoogleOAuthManager
+                from .antigravity_provider import AntigravityProvider
+                manager = GoogleOAuthManager(home)
+                auth_binding = (await manager.credential_snapshot())['binding']
+                provider = AntigravityProvider(manager)
+            elif route == 'opencodex' and provider_factory is None:
+                from .opencodex_provider import OpenCodexProvider
+                provider = OpenCodexProvider(home)
+            else:
+                provider = (provider_factory or make_provider)(route, credentials=credentials)
+            if isinstance(provider, ObservedProvider):
+                provider.record_activity = False  # Store the final probe verdict exactly once below.
+            with tempfile.TemporaryDirectory(prefix='crew-connection-test-', dir=os.environ.get('KIRO_UNIFIED_SCRATCH')) as work:
                 action = await provider.generate(TEST_MESSAGES, [], model=model, cwd=work)
-            usage = getattr(provider, 'latest_usage', None)
-            if auth_binding is not None:
-                await manager.validate_snapshot(auth_binding)
-            if getattr(action, 'tool', None) or not isinstance(getattr(action, 'text', None), str) or not action.text.strip():
-                code = 'invalid_response'
+                usage = getattr(provider, 'latest_usage', None)
+                if auth_binding is not None:
+                    await manager.validate_snapshot(auth_binding)
+                if getattr(action, 'tool', None) or not isinstance(getattr(action, 'text', None), str) or not action.text.strip():
+                    code = 'invalid_response'
     except asyncio.CancelledError:
         raise
     except Exception as error:
         code = classify_error(error)
+        transport = transport_values(getattr(error, 'transport_diagnostics', None))
+    if transport is None and provider is not None:
+        transport = transport_values(getattr(provider, 'latest_transport', None))
     result = result_record(route, model, code=code, latency_ms=round((time.monotonic() - started) * 1000),
-                           usage=usage, identifier=profile.get('id'), kind='connection_test', auth_binding=auth_binding)
+                           usage=usage, identifier=profile.get('id'), kind='connection_test', auth_binding=auth_binding,
+                           transport_diagnostics=transport)
     if home is not None:
         try:
             ActivityStore(home).append(result)

@@ -1,19 +1,22 @@
 # Direct Google OAuth connection (experimental)
 
+OpenCodex is now the recommended connection layer. This optional diagnostic
+transport is selected explicitly and is never used as an automatic fallback.
+
 `antigravity-oauth/<gemini-model-id>` uses a separate Crew Google login and direct
 HTTP inference. It does not run the official CLI, import OpenCodex/IDE credentials,
 rotate accounts or silently switch to Gemini API billing. Crew's common runtime
 retains tools, policy, hooks, approvals and session state.
 
 ```sh
-cru login
-cru status
+cru antigravity login
+cru antigravity status
 cru antigravity setup
-cru models
+cru antigravity models
 cru dashboard
 ```
 
-`crew-unified` is the equivalent long command. `cru login --no-browser` prints a
+`crew-unified` is the equivalent long command. `cru antigravity login --no-browser` prints a
 Google authorization link for manual opening **on the same machine**. Login waits
 at most ten minutes. Old authorization links expire when their waiting command
 ends. Finish both Google sign-in and app consent; browser sign-in alone does not
@@ -52,7 +55,7 @@ For an independently registered desktop app, configure its downloaded JSON:
 
 ```sh
 cru antigravity configure --client-config /path/to/desktop-client.json
-cru login
+cru antigravity login
 ```
 
 Only Google's fixed OAuth endpoints are accepted. Existing public client metadata
@@ -70,12 +73,44 @@ No request follows redirects, retries a suspended account, selects a different
 account or reuses another app's credentials. Direct model function calls are parsed into
 validated common-runtime Actions; provider code has no executor/approval callback.
 
-Select a Gemini ID returned by `cru models`; `auto` and third-party model IDs are
+Select a Gemini ID returned by `cru antigravity models`; `auto` and third-party model IDs are
 refused. Image input uses the common validated representation. Reasoning-effort
 overrides are explicitly refused until their direct transport contract is verified.
 A model list or normal end-of-turn does not prove a successful model response:
 service-disabled warnings are failures, including a fixed `account_disabled`
 activity receipt. Missing existing projects return `project_required`.
+
+## Transport failures and safe reconnects
+
+A failed live request followed by a successful manual retry does not identify
+the original cause. The earlier failure was recorded only as `network_error`;
+its original exception class and network phase remain unknown.
+
+The direct transport records only fixed operation, phase and error-class labels
+in `latest_transport` and a failed request's `transport_diagnostics`. It also
+records the bounded attempt number, whether a reconnect occurred, whether it
+recovered, and whether failure was confirmed before sending. Addresses, URLs,
+tokens, request bodies, raw exceptions and HTTPcore trace details are excluded.
+
+One reconnect is allowed only when the
+[HTTPcore trace extension](https://www.python-httpx.org/advanced/extensions/)
+confirms TCP/TLS connection establishment failed before HTTP sending started,
+and the exception is a connect error or connect timeout. Missing or unfamiliar
+trace evidence disables automatic reconnects. Both attempts remain inside the
+existing 120-second operation deadline and recheck the account binding.
+
+Write errors, response-read errors, protocol errors and other failures with an
+unknown processing outcome are never replayed automatically. Neither HTTP error
+responses (including rate limits and disabled accounts) nor OAuth failures trigger
+this reconnect path. No transport failure changes the account, cached project,
+model or billing route. Explicit setup may still poll an unfinished operation
+within its separate existing attempt budget; it does not retry hard errors.
+
+Synthetic tests use in-memory sockets below HTTPcore's real connection trace and
+exception conversion. They verify one HTTP model send after a recovered connect
+failure, bounded exhaustion, no replay after a possible send, and account-change
+and cancellation guards. This is transport-test evidence, not a live-service
+reliability guarantee.
 
 ## Provider support and verification limits
 

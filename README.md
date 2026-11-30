@@ -1,12 +1,14 @@
 # Crew Unified
 
-Keep one Crew agent configuration when you change model connections.
+Keep Kiro Crew settings and tools while OpenCodex connects your models.
 
 Crew Unified is an independent **source alpha** for Kiro Crew. The common runtime
 owns tools, hooks, approvals and read-only behavior; model connectors return
 validated decisions. The first integration targets Kiro Crew **0.13.1** on macOS.
 Native Windows dashboard/CLI support is available; see [Windows setup and limits](docs/windows.md).
-It is not an official Kiro product and does not require OpenCodex.
+The recommended connection layer is [OpenCodex](https://github.com/lidge-jun/opencodex).
+Crew Unified remains responsible for agent execution and policy. Direct transports
+are optional diagnostic paths. This is not an official Kiro or OpenCodex product.
 
 ## Install an isolated Crew environment
 
@@ -30,7 +32,7 @@ uv run crew-unified dashboard
 ```
 
 The command opens an owner-only startup page and then your local dashboard. Add a
-Codex, Claude or Gemini CLI/API connection, select a model, preview the changes,
+local OpenCodex connection, select a qualified provider/model, preview the changes,
 and explicitly apply them to a Unified Crew installation. Test a connection with
 one confirmed model request, inspect private request/token records and answer
 confirmation-required hooks in the dashboard. The Star on
@@ -65,11 +67,17 @@ keeps the `kiro-unified` ACP executable expected by that integration; the
 `cru` is the short terminal command; `crew-unified` remains available.
 
 ```sh
-cru login       # separate Google OAuth browser sign-in
-cru status      # local account state; no inference
-cru models      # direct OAuth model catalog; no inference
+cru opencodex prepare --port 10110
+cru opencodex start  # foreground; use another terminal for the commands below
+cru login           # OpenCodex dashboard; complete provider sign-in yourself
+cru status          # local connection state; no inference
+cru models          # local proxy model catalog; no inference
 cru dashboard
 ```
+
+See [OpenCodex setup, account boundaries and rollback](docs/opencodex.md).
+The prepared profile uses a fresh private home, keeps ordinary Codex settings
+separate, and does not import existing provider credentials.
 
 ## Choose a connection
 
@@ -77,6 +85,7 @@ Keep **Agent Harness = Kiro Unified** and change the model connection.
 
 | Connection | Authentication | Current evidence |
 | --- | --- | --- |
+| `opencodex/<provider>/<model-id>` | Provider login managed by isolated OpenCodex | Recommended transport; bounded synthetic protocol tests, account-specific acceptance required |
 | `codex-login/auto` | Official Codex/ChatGPT login + patched inference-only executable | Live-tested on a maintainer installation |
 | `claude-login/auto` | Official Claude CLI login | Transport-tested; live organization restriction observed |
 | `antigravity-oauth/<gemini-model-id>` | Separate Crew Google OAuth; direct HTTP | Experimental transport; model access and consumer-plan support unverified |

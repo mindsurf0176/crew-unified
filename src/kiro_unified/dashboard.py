@@ -28,7 +28,7 @@ from .dashboard_store import DashboardStore, write_private
 REPOSITORY = 'https://github.com/mindsurf0176/crew-unified'
 MAX_BODY = 32768
 LOGIN_COMMANDS = {'codex-login': 'codex login', 'claude-login': 'claude auth login', 'gemini-login': 'gemini',
-                  'antigravity-oauth': 'cru login'}
+                  'antigravity-oauth': 'cru antigravity login', 'opencodex': 'cru opencodex open'}
 
 
 def open_login(route: str, *, home: Path | None = None) -> dict:
@@ -36,8 +36,9 @@ def open_login(route: str, *, home: Path | None = None) -> dict:
     if not command:
         raise ValueError('Choose an official CLI login route.')
     opened = False
-    if route == 'antigravity-oauth':
-        argv = [sys.executable, '-I', '-m', 'kiro_unified.cli', 'antigravity', 'login']
+    if route in {'antigravity-oauth', 'opencodex'}:
+        target = ['opencodex', 'open'] if route == 'opencodex' else ['antigravity', 'login']
+        argv = [sys.executable, '-I', '-m', 'kiro_unified.cli', *target]
         if home is not None:
             argv.extend(['--home', str(home)])
         command = shlex.join(argv)
@@ -51,7 +52,7 @@ def open_login(route: str, *, home: Path | None = None) -> dict:
             opened = True
             command = ''  # The direct argv launch needs no shell representation.
         return {'opened': opened, 'command': command,
-                'note': 'Complete the separate Crew Google sign-in. Opening this flow does not verify model access; existing CLI accounts remain separate.'}
+                'note': 'Complete provider sign-in in the OpenCodex dashboard. Opening it does not verify model access.' if route == 'opencodex' else 'Complete the separate Crew Google sign-in. Opening this flow does not verify model access; existing CLI accounts remain separate.'}
     if sys.platform == 'darwin':
         # Only fixed, product-owned command strings enter the AppleScript.
         subprocess.run(['/usr/bin/osascript', '-e', 'tell application "Terminal" to activate',
@@ -114,10 +115,12 @@ class Dashboard:
             google_oauth = direct_status(self.home)
         except (OSError, ValueError):
             google_oauth = {'authenticated': False, 'code': 'setup_required', 'live_status': 'live_unverified'}
+        from .opencodex_config import connection_status
+        opencodex = connection_status(self.home)
         return {'version': __version__, 'repository_url': REPOSITORY, 'providers': list(PROVIDERS),
                 'selected_model': selected['route'] + '/' + selected['model'] if selected else None,
                 'connections': connections, 'crew': self.bridge.status(), 'diagnostics': self.diagnostics,
-                'activity': activity['summary'], 'google_oauth': google_oauth}
+                'activity': activity['summary'], 'google_oauth': google_oauth, 'opencodex': opencodex}
 
     def post(self, path: str, payload: dict) -> dict:
         # Explicit hook decisions must remain responsive during a model test.
@@ -156,6 +159,13 @@ class Dashboard:
                 if not result.get('activity_saved'):
                     self.activity.append(result)
                 return result
+            if path == '/api/opencodex/models' and not payload:
+                from .opencodex_config import fetch_models, OpenCodexConfigError
+                try:
+                    return asyncio.run(fetch_models(self.home))
+                except OpenCodexConfigError as error:
+                    return {'models': [], 'catalog_access': 'unverified', 'code': error.code,
+                            'note': str(error), 'inference_requests': 0}
             if path == '/api/antigravity/models' and not payload:
                 from .antigravity import direct_available_models
                 from .google_oauth import OAuthError

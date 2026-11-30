@@ -12,8 +12,12 @@ from .diagnostics import doctor
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments and arguments[0] in {'login', 'status', 'models'}:
-        from .antigravity import main as antigravity_main
-        return antigravity_main(arguments)
+        from .opencodex_cli import main as opencodex_main
+        target = 'open' if arguments[0] == 'login' else arguments[0]
+        return opencodex_main([target, *arguments[1:]])
+    if arguments and arguments[0] == 'opencodex':
+        from .opencodex_cli import main as opencodex_main
+        return opencodex_main(arguments[1:])
     # Let the existing ACP parser own its options and preserve clean protocol stdout.
     if arguments and arguments[0] == "acp":
         from . import server
@@ -45,10 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     diagnostics.add_argument("--route", help="Select route/model-id (login routes also accept route alone).")
     commands.add_parser("acp", help="Run the ACP stdio server; accepts --standalone.")
     commands.add_parser("dashboard", help="Open the local connection dashboard.")
+    commands.add_parser("opencodex", help="Configure a local OpenCodex proxy, inspect local status or read its model catalog.")
     commands.add_parser("antigravity", help="Separate Google OAuth login, local status and direct model catalog.")
-    commands.add_parser("login", help="Open the separate Crew Google OAuth sign-in flow.")
-    commands.add_parser("status", help="Show local Crew Google OAuth status without network requests.")
-    commands.add_parser("models", help="Fetch the direct Google OAuth model catalog; no inference.")
+    commands.add_parser("login", help="Open the isolated OpenCodex dashboard to manage provider sign-in.")
+    commands.add_parser("status", help="Show the local OpenCodex connection without network requests.")
+    commands.add_parser("models", help="Fetch the local OpenCodex model catalog; no inference.")
     commands.add_parser("setup", help="Plan or install an isolated Crew environment; accepts --install.")
     commands.add_parser("test", help="Test one provider connection with an explicitly confirmed inference request.")
     if not arguments:

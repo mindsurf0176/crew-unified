@@ -220,29 +220,47 @@ class GoogleOAuthManager:
     @asynccontextmanager
     async def _locked(self):
         fd = None
-        try:
-            private_directory(self.directory)
+        deadline = time.monotonic() + 30
+        while True:
+            fd = None
             try:
-                create_private(self.lock_path, b'0')
-            except FileExistsError:
-                pass
-            if os.name == 'nt':
-                from ._windows_private import lock_parents, open_private
-                with lock_parents(self.lock_path):
-                    fd = open_private(self.lock_path, create=False)
-            else:
-                fd = os.open(self.lock_path, os.O_RDWR | os.O_NOFOLLOW)
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o077)):
-                raise ValueError
-        except (OSError, ValueError):
+                private_directory(self.directory)
+                try:
+                    create_private(self.lock_path, b'0')
+                except FileExistsError:
+                    pass
+                if os.name == 'nt':
+                    from ._windows_private import lock_parents, open_private
+                    with lock_parents(self.lock_path):
+                        fd = open_private(self.lock_path, create=False)
+                else:
+                    fd = os.open(self.lock_path, os.O_RDWR | os.O_NOFOLLOW)
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o077)
+                        or info.st_size > 1):
+                    raise ValueError
+                if info.st_size == 1:
+                    break
+            except OSError as error:
+                if fd is not None:
+                    os.close(fd)
+                    fd = None
+                if os.name != 'nt' or 32 not in (getattr(error, 'winerror', None), error.errno):
+                    raise OAuthError('unsafe_storage') from None
+            except ValueError:
+                if fd is not None:
+                    os.close(fd)
+                raise OAuthError('unsafe_storage') from None
             if fd is not None:
                 os.close(fd)
-            raise OAuthError('unsafe_storage') from None
+            # A new lock file is briefly empty, or still has its creator's
+            # Windows write handle. Wait without locking its not-yet-ready byte.
+            if time.monotonic() >= deadline:
+                raise OAuthError('timeout')
+            await asyncio.sleep(.05)
         acquired = False
         try:
-            deadline = time.monotonic() + 30
             while not acquired:
                 try:
                     if os.name == 'nt':

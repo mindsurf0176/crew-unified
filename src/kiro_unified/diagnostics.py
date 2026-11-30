@@ -74,6 +74,14 @@ def direct_oauth_status(home: Path | None = None) -> dict:
 
 def provider_status(item: dict, *, home: Path | None = None) -> dict:
     result = {"route": item["route"], "ready": False, "readiness": "unconfigured", "live_status": "live_unverified"}
+    if item['route'] == 'opencodex':
+        from .opencodex_config import connection_status
+        local = connection_status(home)
+        result.update(local, ready=local['configured'],
+                      readiness='configured' if local['configured'] else 'unconfigured',
+                      configure_command='cru opencodex configure --base-url http://127.0.0.1:PORT/v1',
+                      note='Only the Crew-owned loopback connection is inspected. OpenCodex owns provider login. No proxy request, credential import, inference or global Codex change was made.')
+        return result
     if item['route'] == 'antigravity-oauth':
         local = direct_oauth_status(home)
         result.update(local, ready=local['configured'] and local['client_configured'] and local['auth_status'] == 'stored',

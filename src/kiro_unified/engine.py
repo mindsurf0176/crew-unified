@@ -40,6 +40,18 @@ NATIVE = {
     'grep': ('read', 'Find literal text in workspace files.', schema({'pattern': STRING, 'path': STRING}, ['pattern'])),
     'execute_bash': ('execute', 'Run a shell command under Kiro policy.', schema({'command': STRING}, ['command'])),
     'code': ('read', 'Search source code text in the workspace.', schema({'query': STRING, 'path': STRING}, ['query'])),
+    'use_subagent': ('other', 'Run a named allowed agent through the already-mounted Crew spawn broker, preserving this model and policy. Requires Crew approval.', {
+        'type': 'object', 'properties': {
+            'agent': {'type': 'string', 'minLength': 1, 'maxLength': 256},
+            'task': {'type': 'string', 'minLength': 1, 'maxLength': 16000},
+            'max_turns': {'type': 'integer', 'minimum': 1, 'maximum': MAX_STEPS}},
+        'required': ['agent', 'task'], 'additionalProperties': False}),
+    'tool_search': ('read', 'Search already authorized runtime tools by keyword or exact server::tool id. Returns callable names and schemas; grants no new permission.', {
+        'type': 'object', 'properties': {
+            'query': {'type': 'string', 'minLength': 1, 'maxLength': 256},
+            'tool_id': {'type': 'string', 'minLength': 1, 'maxLength': 512},
+            'limit': {'type': 'integer', 'minimum': 1, 'maximum': 20}},
+        'anyOf': [{'required': ['query']}, {'required': ['tool_id']}], 'additionalProperties': False}),
     'web_fetch': ('fetch', 'Fetch a URL subject to Kiro URL restrictions.', schema({'url': STRING}, ['url'])),
 }
 
@@ -95,6 +107,8 @@ class Engine:
 
     async def start(self, entries: list[dict]) -> None:
         for name, (kind, description, input_schema) in NATIVE.items():
+            if name == 'use_subagent':
+                continue  # Advertise only after the exact mounted broker is verified.
             # Unsupported tools are not offered, but checks run again per invocation.
             if not self.policy.allows_tool(name):
                 continue
@@ -141,6 +155,14 @@ class Engine:
                     self.tools[name] = Tool(name, policy_name, 'read' if read_only else 'other',
                         str(remote.get('description', policy_name))[:8000], remote.get('inputSchema') or schema({}, []),
                         client, remote['name'], server_name)
+            if not self.read_only and self.policy.allows_tool('use_subagent'):
+                try:
+                    self.subagent_target()
+                except PolicyError:
+                    pass  # Unsupported broker versions do not advertise a broken native alias.
+                else:
+                    kind, description, input_schema = NATIVE['use_subagent']
+                    self.tools['use_subagent'] = Tool('use_subagent', 'use_subagent', kind, description, input_schema)
         except BaseException:
             await self.close()
             raise
@@ -335,7 +357,64 @@ class Engine:
             await terminate_tree(child)
         return f'exit_code={child.returncode}\n' + output.decode(errors='replace')
 
+    def subagent_target(self) -> Tool:
+        candidates = [tool for tool in self.tools.values() if tool.client is not None
+                      and tool.server_name == 'kirocrew-core' and tool.remote_name == 'spawn_sub_agents'
+                      and self.policy.allows_tool(tool.policy_name)]
+        if len(candidates) != 1:
+            raise PolicyError('use_subagent requires the authorized, already-mounted Crew spawn_sub_agents broker')
+        target = candidates[0]
+        properties = target.input_schema.get('properties', {})
+        required = {'agents', 'cwd', 'backend', 'model', 'reasoning_effort', 'max_turns'}
+        if not isinstance(properties, dict) or not required.issubset(properties):
+            raise PolicyError('The mounted Crew spawn broker does not support explicit model/backend pins; update the integration before using use_subagent')
+        return target
+
+    def search_tools(self, args: dict) -> str:
+        query = args.get('query', '').strip().casefold()
+        exact = args.get('tool_id')
+        terms = query.split()
+        if not exact and (not terms or len(terms) > 16):
+            raise PolicyError('Tool search needs a bounded keyword query or an exact tool_id')
+        candidates = []
+        for available in sorted(self.tools.values(), key=lambda t: t.policy_name):
+            if available.policy_name == 'tool_search' or not self.policy.allows_tool(available.policy_name):
+                continue
+            if self.read_only and available.kind not in {'read', 'fetch'}:
+                continue
+            identity = available.server_name + '::' + available.remote_name if available.client else available.policy_name
+            if exact is not None and exact != identity:
+                continue
+            haystack = ' '.join((identity, available.name, available.description)).casefold()
+            if terms and not all(term in haystack for term in terms):
+                continue
+            candidates.append({'tool_id': identity, **available.definition()})
+        result = {'tools': [], 'truncated': False}
+        for candidate in candidates[:args.get('limit', 8)]:
+            proposed = {**result, 'tools': [*result['tools'], candidate]}
+            if len(json.dumps(proposed, ensure_ascii=False).encode('utf-8')) > OUTPUT_LIMIT - 128:
+                result['truncated'] = True
+                break
+            result = proposed
+        result['truncated'] = result['truncated'] or len(result['tools']) < len(candidates)
+        return json.dumps(result, ensure_ascii=False)
+
     async def native(self, name: str, args: dict) -> str:
+        if name == 'use_subagent':
+            if self.read_only:
+                raise PolicyError('Side Chat cannot start subagents')
+            # The native admission, including availableAgents, has already run.
+            # Execute the real MCP tool as well: its policy, hooks and Crew
+            # approval remain authoritative; no child process is started here.
+            target = self.subagent_target()
+            return await self.execute(target.name, {
+                'agents': [{'agent_or_mode': args['agent'], 'prompt': args['task']}],
+                'cwd': self.cwd, 'backend': 'unified', 'model': self.model,
+                'reasoning_effort': self.effort,
+                'max_turns': min(args.get('max_turns', self.max_steps), self.max_steps),
+            })
+        if name == 'tool_search':
+            return self.search_tools(args)
         if name == 'fs_read':
             path = self.path(args['path'])
             self.policy.check('fs_read', {'path': str(path)})

@@ -44,3 +44,12 @@ No registry package or signed binary release has been published. The local conne
 dashboard is available, using the same common execution contract. Windows native
 management and transport support keep the same policies; full host isolation
 remains subject to the upstream platform sandbox.
+
+
+## Recommended connection architecture
+
+Kiro Crew → Crew Unified policy executor → isolated local OpenCodex → explicit model.
+OpenCodex owns provider authentication and wire compatibility. Crew owns tools,
+hooks, approvals, agent settings and host integration. Direct transports remain
+explicit optional diagnostic routes. Existing accounts are never imported during
+profile preparation, and no fallback can be inferred from the adapter alone.

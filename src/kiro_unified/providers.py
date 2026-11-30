@@ -215,6 +215,9 @@ def supported_efforts(route: str, model: str = "auto", *, metadata: dict | None 
     the connector's options before that authenticated check can run.
     """
     levels = ["low", "medium", "high"]
+    if route == 'opencodex':
+        # Verified against the local proxy's exact model metadata before inference.
+        return levels
     if route == "anthropic-api":
         if metadata is None:
             return levels
@@ -693,6 +696,9 @@ class LoginProvider(Provider):
 
 def make_provider(route: str, *, credentials: dict[str, str] | None = None) -> Provider:
     from .activity import observe_provider
+    if route == 'opencodex':
+        from .opencodex_provider import OpenCodexProvider
+        return observe_provider(OpenCodexProvider(), route)
     if route == 'antigravity-oauth':
         from .google_oauth import GoogleOAuthManager
         from .antigravity_provider import AntigravityProvider
