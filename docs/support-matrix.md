@@ -14,7 +14,7 @@ See [Windows setup and limits](windows.md).
 | Existing OpenCodex inference layer | Equal optional choice, explicit qualified model | Loopback Responses/actions, isolation and lifecycle fixture tests; live provider acceptance remains account-specific |
 | Registry tool search / inline subagents | Yes | Only already-authorized tools and mounted Core; explicit backend/model pins, dual permission checks |
 | JSON/Markdown agent + declared resources | Yes | Runtime tests, isolated host fixtures |
-| Native tools + MCP policy and approvals | Yes | Runtime/host tests; maintainer live Core and local-context calls |
+| Native tools + MCP policy and approvals | Yes | Runtime/host tests; human consent waits for an answer/cancel/disconnect without the inference RPC deadline; maintainer live Core and local-context calls |
 | Command hooks and lifecycle events | Supported forms | Runtime/host tests; not every Kiro hook type |
 | Conductor template-worker connection inheritance | Yes | Trusted parent backend/model/effort persisted at creation; explicit child choices preserved; host regression tests |
 | Inference sandbox / Crew executor distinction | Yes | Actual executor mode described without changing sandbox or read-only enforcement |

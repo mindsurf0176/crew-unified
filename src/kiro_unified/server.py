@@ -103,11 +103,22 @@ class Server:
                 'toolCall': call, 'options': [
                     {'optionId': 'allow_once', 'kind': 'allow_once', 'name': 'Allow once'},
                     {'optionId': 'reject_once', 'kind': 'reject_once', 'name': 'Reject'},
-                ]})
-            outcome = result.get('outcome') or {}
-            return outcome.get('outcome') == 'selected' and outcome.get('optionId') == 'allow_once'
-        except (RpcError, TimeoutError):
-            return False
+                ]}, timeout=None)
+        except TimeoutError:
+            raise PermissionError('Crew approval wait expired. No tool was executed.') from None
+        except RpcError:
+            raise PermissionError('Crew approval connection failed. No tool was executed.') from None
+        # Human approval is not an inference RPC. Wait for the owner's answer,
+        # session cancellation or disconnect, rather than expiring a still-visible
+        # host approval after the generic five-minute transport deadline.
+        outcome = result.get('outcome') if isinstance(result, dict) else None
+        if not isinstance(outcome, dict):
+            raise PermissionError('Crew approval response was invalid. No tool was executed.')
+        if outcome.get('outcome') == 'cancelled':
+            raise PermissionError('Crew approval was cancelled. No tool was executed.')
+        if outcome.get('outcome') != 'selected' or outcome.get('optionId') not in ('allow_once', 'reject_once'):
+            raise PermissionError('Crew approval response was invalid. No tool was executed.')
+        return outcome['optionId'] == 'allow_once'
 
     @staticmethod
     def model(value: Any) -> str:

@@ -29,7 +29,7 @@ class Peer:
         async with self.write_lock:
             await self.send(frame)
 
-    async def request(self, method: str, params: dict, timeout: float = 300) -> Any:
+    async def request(self, method: str, params: dict, timeout: float | None = 300) -> Any:
         if self.closed:
             raise RpcError('Peer disconnected.')
         self.sequence += 1
