@@ -397,3 +397,15 @@ async def test_successful_hook_cannot_leave_a_background_descendant(tmp_path, fa
     await p.run_hook("postToolUse", "fs_read", {})
     await asyncio.sleep(0.35)
     assert not target.exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows alternate data stream paths')
+@pytest.mark.parametrize('suffix', [':$DATA', '::$DATA'])
+def test_windows_credential_streams_cannot_bypass_resource_policy(tmp_path, suffix):
+    home = tmp_path / 'home'
+    path = home / ('.codex/auth.json' + suffix)
+    p = Policy(spec(home_path=str(home)), str(tmp_path))
+    with pytest.raises(PolicyError, match='alternate data streams'):
+        p.check('fs_read', {'path': str(path)})
+    with pytest.raises(PolicyError, match='alternate data streams'):
+        Policy(spec(home_path=str(home), resources=['file://' + str(path)]), str(tmp_path)).resources_text()
