@@ -29,6 +29,37 @@ def completed(parts=None, **extra):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('status,payload,expected', [
+    (400, {'error': {'status': 'INVALID_ARGUMENT', 'message': 'PRIVATE-TEXT'}}, {'stage': 'http', 'reason': 'http_error', 'http_status': 400, 'error_status': 'INVALID_ARGUMENT'}),
+    (400, {'error': {'status': 'PRIVATE-UNKNOWN', 'message': 'PRIVATE-TEXT'}}, {'stage': 'http', 'reason': 'http_error', 'http_status': 400}),
+    (200, completed([{'functionCall': {'name': 'tool_0', 'args': {'path': 'x'}}}] * 2), {'stage': 'decision', 'reason': 'multiple_calls', 'http_status': 200, 'finish_reason': 'STOP', 'function_count': 2}),
+    (200, {'response': {'candidates': [{'finishReason': 'MALFORMED_FUNCTION_CALL'}]}}, {'stage': 'decision', 'reason': 'non_stop', 'http_status': 200, 'finish_reason': 'MALFORMED_FUNCTION_CALL'}),
+    (200, completed([{'functionCall': {'name': 'PRIVATE-NAME', 'args': {'private': 'PRIVATE-TEXT'}}}]), {'stage': 'decision', 'reason': 'unknown_function', 'http_status': 200, 'finish_reason': 'STOP', 'function_count': 1}),
+    (200, completed([{'functionCall': {'name': 'tool_0', 'args': {'path': 7}}}]), {'stage': 'decision', 'reason': 'invalid_arguments', 'http_status': 200, 'finish_reason': 'STOP', 'function_count': 1}),
+    (200, completed([]), {'stage': 'decision', 'reason': 'empty_text', 'http_status': 200, 'finish_reason': 'STOP', 'function_count': 0}),
+    (200, {'response': {}}, {'stage': 'decision', 'reason': 'invalid_candidates', 'http_status': 200}),
+])
+async def test_safe_diagnostics_distinguish_http_from_completed_decision_failures(status, payload, expected):
+    def transport(request):
+        return httpx.Response(200, json={'cloudaicompanionProject': 'existing'}) if str(request.url) == PROJECT_URL else httpx.Response(status, json=payload)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        with pytest.raises(ProviderError) as failed:
+            await AntigravityProvider(OwnTokens(), client=client).generate(MESSAGES, [TOOL], model='gemini-3-test', cwd='/unused')
+    assert failed.value.diagnostics == expected
+    assert 'PRIVATE' not in json.dumps(failed.value.diagnostics)
+    assert failed.value.code == ('provider_error' if expected['reason'] in {'http_error', 'multiple_calls', 'non_stop', 'invalid_candidates'} else '')
+
+
+@pytest.mark.asyncio
+async def test_input_diagnostic_precedes_auth_and_network():
+    manager = OwnTokens()
+    with pytest.raises(ProviderError) as failure:
+        await AntigravityProvider(manager).generate([{'role': 'user', 'content': 'PRIVATE', 'extra': 'PRIVATE'}], [], model='gemini-3-test', cwd='/unused')
+    assert failure.value.diagnostics == {'stage': 'input', 'reason': 'invalid_input'}
+    assert failure.value.code == '' and manager.calls == 0
+
+
+@pytest.mark.asyncio
 async def test_own_token_fixed_origins_compatibility_identity_images_and_function_decision():
     seen = []
     def transport(request):

@@ -46,6 +46,23 @@ _TRACE_PHASES = {
     'http11.receive_response_body': 'response_body', 'http2.receive_response_body': 'response_body',
 }
 _DISABLED_MESSAGE = 'this service has been disabled in this account for violation of terms of service'
+_ERROR_STATUSES = frozenset({'INVALID_ARGUMENT', 'UNAUTHENTICATED', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'NOT_FOUND', 'INTERNAL', 'UNAVAILABLE', 'DEADLINE_EXCEEDED', 'ACCOUNT_DISABLED'})
+_FINISH_REASONS = frozenset({'STOP', 'MAX_TOKENS', 'SAFETY', 'RECITATION', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'MALFORMED_FUNCTION_CALL', 'UNEXPECTED_TOOL_CALL'})
+
+
+def _diagnose(error, stage, reason, *, http_status=None, error_status=None, finish_reason=None, function_count=None):
+    """Fixed metadata only; never copy input, response messages or arguments."""
+    values = {'stage': stage, 'reason': reason}
+    if type(http_status) is int and 100 <= http_status <= 599:
+        values['http_status'] = http_status
+    if isinstance(error_status, str) and error_status in _ERROR_STATUSES:
+        values['error_status'] = error_status
+    if finish_reason is not None:
+        values['finish_reason'] = finish_reason if isinstance(finish_reason, str) and finish_reason in _FINISH_REASONS else 'unknown'
+    if type(function_count) is int:
+        values['function_count'] = min(2, max(0, function_count))
+    error.diagnostics = values
+    return error
 
 
 class TokenManager(Protocol):
@@ -64,13 +81,16 @@ def _project_id(payload: dict) -> str | None:
 
 def _failure(response: httpx.Response, payload: dict) -> ProviderError:
     error = payload.get('error')
+    failure = None
     if isinstance(error, dict):
         message = error.get('message')
         code = error.get('status')
         # Read only to classify; never relay the remote message or credential.
         if code == 'ACCOUNT_DISABLED' or (isinstance(message, str) and _DISABLED_MESSAGE in ' '.join(message.casefold().split())):
-            return ProviderError('Google has disabled this account for the service. Resolve the restriction with Google; disabled-account responses are never retried.', code='account_disabled')
-    return _provider_http_error(httpx.Response(response.status_code, json=payload), 'antigravity-oauth')
+            failure = ProviderError('Google has disabled this account for the service. Resolve the restriction with Google; disabled-account responses are never retried.', code='account_disabled')
+    failure = failure or _provider_http_error(httpx.Response(response.status_code, json=payload), 'antigravity-oauth')
+    return _diagnose(failure, 'http', 'http_error', http_status=response.status_code,
+                     error_status=error.get('status') if isinstance(error, dict) else None)
 
 
 def _transport_class(error: httpx.HTTPError) -> str:
@@ -146,9 +166,9 @@ class AntigravityProvider(Provider):
                     except (ValueError, UnicodeError):
                         if response.status_code >= 300:
                             raise _failure(response, {}) from None
-                        raise ProviderError('Google returned an invalid JSON response.', code='provider_error') from None
+                        raise _diagnose(ProviderError('Google returned an invalid JSON response.', code='provider_error'), 'envelope', 'invalid_json', http_status=response.status_code) from None
                     if not isinstance(payload, dict):
-                        raise ProviderError('Google returned an invalid response shape.', code='provider_error')
+                        raise _diagnose(ProviderError('Google returned an invalid response shape.', code='provider_error'), 'envelope', 'invalid_envelope', http_status=response.status_code)
                     if response.status_code >= 300 or 'error' in payload:
                         raise _failure(response, payload)
                     if recovered is not None:
@@ -182,7 +202,10 @@ class AntigravityProvider(Provider):
             raise ProviderError('Choose an explicit Gemini model ID for this experimental Google connection.', code='model_unavailable')
         if effort not in ('', 'auto'):
             raise ProviderError('Reasoning effort is not verified for this experimental connection; choose auto.', code='cli_incompatible')
-        history, declarations = _messages(messages), _tools(tools)
+        try:
+            history, declarations = _messages(messages), _tools(tools)
+        except ProviderError as error:
+            raise _diagnose(error, 'input', 'invalid_input') from None
         request = {'contents': [{'role': 'model' if m['role'] == 'assistant' else 'user',
                     'parts': _content(m, 'gemini')} for m in history if m['role'] != 'system']}
         system = '\n'.join(m['content'] for m in history if m['role'] == 'system')
@@ -196,21 +219,28 @@ class AntigravityProvider(Provider):
         self.latest_usage = _actual_usage(result, 'gemini-api')
         candidates = result.get('candidates')
         if not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict):
-            raise ProviderError('Google did not return one complete model decision.', code='provider_error')
+            raise _diagnose(ProviderError('Google did not return one complete model decision.', code='provider_error'), 'decision', 'invalid_candidates', http_status=200)
         candidate = candidates[0]
         if candidate.get('finishReason') not in (None, 'STOP'):
-            raise ProviderError('Google did not complete the model decision.', code='provider_error')
+            raise _diagnose(ProviderError('Google did not complete the model decision.', code='provider_error'), 'decision', 'non_stop', http_status=200, finish_reason=candidate.get('finishReason'))
         content = candidate.get('content')
         parts = content.get('parts') if isinstance(content, dict) else None
         if not isinstance(parts, list) or any(not isinstance(p, dict) for p in parts):
-            raise ProviderError('Google returned invalid model content.', code='provider_error')
+            raise _diagnose(ProviderError('Google returned invalid model content.', code='provider_error'), 'decision', 'invalid_content', http_status=200, finish_reason=candidate.get('finishReason'))
         calls = [p['functionCall'] for p in parts if 'functionCall' in p]
         if len(calls) > 1 or any(not isinstance(call, dict) for call in calls):
-            raise ProviderError('Google returned multiple or invalid function decisions; none were executed.', code='provider_error')
+            raise _diagnose(ProviderError('Google returned multiple or invalid function decisions; none were executed.', code='provider_error'), 'decision', 'multiple_calls' if len(calls) > 1 else 'invalid_function', http_status=200, finish_reason=candidate.get('finishReason'), function_count=len(calls))
         text = '\n'.join(p['text'] for p in parts if isinstance(p.get('text'), str) and not p.get('thought'))
         if calls:
-            return _native_action(calls[0].get('name', ''), calls[0].get('args'), text, tools)
-        return _text_action(text)
+            try:
+                return _native_action(calls[0].get('name', ''), calls[0].get('args'), text, tools)
+            except ProviderError as error:
+                reason = 'unknown_function' if str(error) == 'The provider returned an unknown function name.' else 'invalid_arguments'
+                raise _diagnose(error, 'decision', reason, http_status=200, finish_reason=candidate.get('finishReason'), function_count=1) from None
+        try:
+            return _text_action(text)
+        except ProviderError as error:
+            raise _diagnose(error, 'decision', 'empty_text', http_status=200, finish_reason=candidate.get('finishReason'), function_count=0) from None
 
     async def _authorized(self, operation):
         # No hard-error retries, account rotation or paid API fallback.
@@ -341,5 +371,5 @@ class AntigravityProvider(Provider):
         payload = await self._post(client, INFERENCE_URL, token, envelope, snapshot=snapshot)
         result = payload.get('response')
         if not isinstance(result, dict):
-            raise ProviderError('Google returned no generation response envelope.', code='provider_error')
+            raise _diagnose(ProviderError('Google returned no generation response envelope.', code='provider_error'), 'envelope', 'invalid_envelope', http_status=200)
         return result
