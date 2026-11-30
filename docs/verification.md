@@ -144,12 +144,22 @@ show the separate-login diagnostics using a synthetic account and isolated home;
 they do not establish live Google model access.
 
 One real separate Google login completed and verified the selected email.
-`loadCodeAssist` returned no project. Explicit default standard-tier onboarding
+The initial Crew-identity `loadCodeAssist` request returned no project. Explicit default standard-tier onboarding
 returned `done: true` with an empty project object. No model inference was sent,
 no account was rotated and no Billing API was called. The route remains
-experimental and live model access unverified.
+experimental; that initial attempt did not verify live model access.
 
 Codex event handling now distinguishes completed decisions, terminal failures,
 recoverable earlier notifications and forbidden native tools. Synthetic cases
 cover error classification without storing remote error text. The original
 reported live failure was not reproduced; these tests do not prove its cause.
+
+
+The user then selected OpenCodex-compatible wire identity fields. With the
+pinned IDE metadata and User-Agent, the same separate login successfully resolved
+an existing project and fetched the Gemini catalog. A real `gemini-3.8-flash-low`
+no-tool request returned the exact connection marker. A second isolated common
+Engine conversation requested `fs_read`, passed the runtime approval callback,
+and returned an unpredictable value from a synthetic file. This verifies that
+model and that tool/approval path, not every model, hook, MCP server or the
+installed Kiro desktop route. No account rotation or Billing API call was used.

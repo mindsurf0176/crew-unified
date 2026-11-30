@@ -43,4 +43,6 @@ interface is verified; SDK API billing is never substituted for that login.
 Alpha 0.1.0a5 adds `cru`, separate Google OAuth, an explicitly experimental
 direct transport, and login-generation isolation. The official CLI's limitation
 above still applies. Direct OAuth login succeeded locally, but the service
-returned no project after setup; live inference remains a release gate.
+initially returned no project after setup. The subsequent explicitly selected
+OpenCodex-compatible wire profile passed one Gemini model text and common-runtime
+file-read/approval check; other model/host acceptance remains a release gate.

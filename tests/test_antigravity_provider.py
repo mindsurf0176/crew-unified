@@ -29,7 +29,7 @@ def completed(parts=None, **extra):
 
 
 @pytest.mark.asyncio
-async def test_own_token_fixed_origins_truthful_identity_images_and_function_decision():
+async def test_own_token_fixed_origins_compatibility_identity_images_and_function_decision():
     seen = []
     def transport(request):
         seen.append(request)
@@ -48,11 +48,11 @@ async def test_own_token_fixed_origins_truthful_identity_images_and_function_dec
     assert tokens.calls == 1 and len(seen) == 2
     for request in seen:
         assert request.headers['authorization'] == 'Bearer synthetic-crew-token'
-        assert request.headers['user-agent'].startswith('Crew-Unified/')
-        assert 'antigravity/ide/' not in request.headers['user-agent']
+        assert request.headers['user-agent'] == 'antigravity/ide/2.5.5 (os_type=windows; arch=amd64; aidev_client; auth_method=oauth)'
     body = json.loads(seen[1].content)
     assert body['project'] == 'existing-project' and body['model'] == 'gemini-3.8-flash'
-    assert body['userAgent'] == 'Crew-Unified'
+    assert body['userAgent'] == 'antigravity'
+    assert body['requestId'].startswith('agent-')
     assert body['request']['contents'][-1]['parts'][0]['inlineData']['data'] == png
     assert body['request']['tools'][0]['functionDeclarations'][0]['name'] == 'tool_0'
     assert provider.latest_usage == {'input_tokens': 10, 'output_tokens': 3, 'total_tokens': 13}
@@ -204,7 +204,7 @@ async def test_catalog_uses_existing_project_and_exposes_only_gemini_ids():
     def transport(request):
         seen.append(request)
         if str(request.url)==PROJECT_URL:
-            assert json.loads(request.content)=={}  # No invented IDE identity.
+            assert json.loads(request.content)=={'metadata':{'ideType':'ANTIGRAVITY'}}
             return httpx.Response(200,json={'cloudaicompanionProject':'existing'})
         assert str(request.url)==MODELS_URL
         assert json.loads(request.content)=={'project':'existing'}
@@ -221,7 +221,8 @@ async def test_catalog_uses_existing_project_and_exposes_only_gemini_ids():
         assert tokens.saved==['existing']
         await provider.available_models()
     assert [str(r.url) for r in seen]==[PROJECT_URL,MODELS_URL,MODELS_URL]
-    assert all('Crew-Unified/' in r.headers['user-agent'] for r in seen)
+    assert seen[0].headers['user-agent'].startswith('antigravity/ide/2.5.5 ')
+    assert all(r.headers['user-agent'].startswith('antigravity/cli/1.3.4 ') for r in seen[1:])
 
 
 @pytest.mark.asyncio
@@ -259,7 +260,7 @@ async def test_catalog_disabled_account_does_not_fallback_or_generate():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('tier', ['free-tier', 'standard-tier'])
-async def test_explicit_setup_polls_only_returned_default_without_identity_or_billing(monkeypatch, tier):
+async def test_explicit_setup_polls_only_returned_default_with_compatibility_metadata_without_billing(monkeypatch, tier):
     import kiro_unified.antigravity_provider as module
     monkeypatch.setattr(module, 'SETUP_POLL_SECONDS', 0)
     seen=[]; tokens=OwnProject(); attempts=0
@@ -268,7 +269,7 @@ async def test_explicit_setup_polls_only_returned_default_without_identity_or_bi
         seen.append(request)
         if str(request.url)==PROJECT_URL:
             return httpx.Response(200,json={'allowedTiers':[{'id':tier,'isDefault':True}]})
-        assert str(request.url)==ONBOARD_URL and json.loads(request.content)=={'tier_id':tier}
+        assert str(request.url)==ONBOARD_URL and json.loads(request.content)=={'tier_id':tier,'metadata':{'ide_type':'ANTIGRAVITY','ide_name':'antigravity','ide_version':'2.5.5'}}
         attempts+=1
         return httpx.Response(200,json={'done':False} if attempts==1 else
                               {'done':True,'response':{'cloudaicompanionProject':{'id':'existing-assigned'}}})
@@ -279,7 +280,7 @@ async def test_explicit_setup_polls_only_returned_default_without_identity_or_bi
     assert not result['billing_api_called'] and result['inference_requests']==0 and not result['ready']
     assert 'existing-assigned' not in json.dumps(result)
     assert [str(r.url) for r in seen]==[PROJECT_URL,ONBOARD_URL,ONBOARD_URL]
-    assert all(r.headers['user-agent'].startswith('Crew-Unified/') for r in seen)
+    assert all(r.headers['user-agent'].startswith('antigravity/ide/2.5.5 ') for r in seen)
 
 
 @pytest.mark.asyncio
@@ -401,3 +402,15 @@ async def test_account_switch_during_inference_prevents_publication():
         with pytest.raises(ProviderError) as caught:
             await AntigravityProvider(tokens,client=client).generate(MESSAGES,[],model='gemini-3-test',cwd='/unused')
     assert caught.value.code=='auth_required'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('model,family', [('gemini-4-carbon-medium','cli/1.3.4'), ('gemini-4-hydrogen-sonar','ide/2.5.5'), ('gemini-3.8-flash-low','ide/2.5.5')])
+async def test_generation_uses_reference_model_specific_client_family(model, family):
+    seen=[]
+    def transport(request):
+        seen.append(request)
+        return httpx.Response(200,json=completed())
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+        await AntigravityProvider(OwnProject('existing'),client=client).generate(MESSAGES,[],model=model,cwd='/unused')
+    assert len(seen)==1 and seen[0].headers['user-agent'].startswith('antigravity/'+family+' ')

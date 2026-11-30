@@ -2,7 +2,8 @@
 
 The service may reject consumer accounts or independently registered OAuth apps.
 Transport support does not establish Google authorization or account entitlement.
-No official-client identity, CLI credentials or API fallback is used. Onboarding
+The compatibility preset sends the pinned Antigravity client metadata used by
+OpenCodex. Crew is unofficial; no CLI credentials or API fallback is used. Onboarding
 is available only through explicit setup_project, never generation or discovery.
 """
 from __future__ import annotations
@@ -24,7 +25,14 @@ PROJECT_URL = 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist'
 INFERENCE_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent'
 MODELS_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels'
 ONBOARD_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:onboardUser'
-USER_AGENT = 'Crew-Unified/0.1 (experimental Google OAuth transport)'
+# OpenCodex 5c350d013261e84fd1b2d965c5b08976a8b7da24 compatibility profile.
+# These are wire identity fields, not the identity of the Crew product.
+IDE_VERSION = '2.5.5'
+USER_AGENT = f'antigravity/ide/{IDE_VERSION} (os_type=windows; arch=amd64; aidev_client; auth_method=oauth)'
+CLI_USER_AGENT = 'antigravity/cli/1.3.4 (os_type=darwin; arch=arm64; aidev_client; auth_method=oauth)'
+CLI_WIRE_MODEL = re.compile(r'^gemini-4-[a-z][a-z0-9]*(?:-(?:low|medium|high|xhigh))?$')
+PROJECT_METADATA = {'ideType': 'ANTIGRAVITY'}
+ONBOARD_METADATA = {'ide_type': 'ANTIGRAVITY', 'ide_name': 'antigravity', 'ide_version': IDE_VERSION}
 REQUEST_TIMEOUT = 120
 SETUP_ATTEMPTS = 20
 SETUP_POLL_SECONDS = 1
@@ -76,8 +84,9 @@ class AntigravityProvider(Provider):
         if url not in (PROJECT_URL, INFERENCE_URL, MODELS_URL, ONBOARD_URL):
             raise ProviderError('The Google transport endpoint is not permitted.', code='provider_error')
         await self._validate_snapshot(snapshot)
+        user_agent = CLI_USER_AGENT if url == MODELS_URL or (url == INFERENCE_URL and CLI_WIRE_MODEL.fullmatch(str(body.get('model', '')))) else USER_AGENT
         headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
-                   'Accept': 'application/json', 'User-Agent': USER_AGENT}
+                   'Accept': 'application/json', 'User-Agent': user_agent}
         try:
             async with client.stream('POST', url, headers=headers, json=body,
                                      timeout=REQUEST_TIMEOUT, follow_redirects=False) as response:
@@ -197,7 +206,7 @@ class AntigravityProvider(Provider):
     async def _existing_project(self, client: httpx.AsyncClient, token: str, *, snapshot=None) -> str:
         project = await self._cached_project(snapshot)
         if project is None:
-            project = _project_id(await self._post(client, PROJECT_URL, token, {}, snapshot=snapshot))
+            project = _project_id(await self._post(client, PROJECT_URL, token, {'metadata': PROJECT_METADATA}, snapshot=snapshot))
             if project is None:
                 raise ProviderError('Google did not return an existing Code Assist project. Run the explicit connection setup action; generation never enrolls a tier automatically.', code='project_required')
             await self._persist_project(project, snapshot)
@@ -209,7 +218,7 @@ class AntigravityProvider(Provider):
             project = await self._cached_project(snapshot)
             source = 'existing'
             if project is None:
-                loaded = await self._post(client, PROJECT_URL, token, {}, snapshot=snapshot)
+                loaded = await self._post(client, PROJECT_URL, token, {'metadata': PROJECT_METADATA}, snapshot=snapshot)
                 project = _project_id(loaded)
                 if project is None:
                     tiers = loaded.get('allowedTiers')
@@ -218,7 +227,7 @@ class AntigravityProvider(Provider):
                     defaults = [tier for tier in tiers if tier.get('isDefault') is True]
                     if len(defaults) != 1 or defaults[0].get('id') not in {'free-tier', 'standard-tier'}:
                         raise ProviderError('Explicit setup requires one returned default free or standard tier. No other tier was enrolled.', code='project_required')
-                    body = {'tier_id': defaults[0]['id']}  # No invented IDE identity or billing metadata.
+                    body = {'tier_id': defaults[0]['id'], 'metadata': ONBOARD_METADATA}
                     for attempt in range(SETUP_ATTEMPTS):
                         operation = await self._post(client, ONBOARD_URL, token, body, snapshot=snapshot)
                         if operation.get('done') is True:
@@ -265,8 +274,8 @@ class AntigravityProvider(Provider):
     async def _generate(self, client: httpx.AsyncClient, token: str, model: str, request: dict, *, snapshot=None) -> dict:
         project = await self._existing_project(client, token, snapshot=snapshot)
         envelope = {'model': model, 'project': project, 'request': request,
-                    'userAgent': 'Crew-Unified', 'requestType': 'agent',
-                    'requestId': 'crew-' + uuid.uuid4().hex}
+                    'userAgent': 'antigravity', 'requestType': 'agent',
+                    'requestId': 'agent-' + uuid.uuid4().hex}
         payload = await self._post(client, INFERENCE_URL, token, envelope, snapshot=snapshot)
         result = payload.get('response')
         if not isinstance(result, dict):

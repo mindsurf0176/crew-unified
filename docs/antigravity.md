@@ -30,7 +30,13 @@ registered Antigravity desktop app, not a user's credentials and not Google
 approval of Crew. Google consent screens therefore name **Google Antigravity**;
 Crew is an unofficial compatibility integration. Google may show an application
 origin/security warning. Review that warning yourself; this product does not
-suppress it or impersonate an IDE in HTTP headers.
+suppress it. Following the explicitly selected OpenCodex compatibility behavior,
+the transport sends its pinned Antigravity IDE 2.5.5 User-Agent and project/setup
+metadata, including the reference Windows/amd64 wire profile. This is protocol
+compatibility metadata, not a claim that Crew is the official IDE or that Google
+authorizes this integration. As in the pinned reference, model discovery and
+matching Gemini 4 codename requests use the CLI 1.3.4 Darwin/arm64 profile; other
+requests use the IDE profile. The request body uses `userAgent: antigravity`.
 
 PKCE, per-attempt state, an exact loopback callback and the expected Google issuer
 are verified. Google userinfo verifies the selected email. Only Crew-owned tokens
