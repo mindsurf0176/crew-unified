@@ -16,9 +16,12 @@ from .private_storage import private_directory, read_private, write_private, cre
 MAX_RECORDS = 200
 MAX_BYTES = 262144
 ROUTES = {'codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api'}
+# Diagnostic receipts do not register a selectable/inference-enabled connection.
+ROUTES.add('antigravity-login')
 MESSAGES = {
     'ok': 'The model returned a valid response. Tools and Crew session behavior are not checked by this test.',
     'auth_required': 'Sign in with the official CLI or configure a valid API credential, then test again.',
+    'account_disabled': 'Service access is disabled for this account. Use the provider\'s official support or appeal process before retrying.',
     'organization_denied': 'Your organization does not allow this model connection. Check account policy or select an authorized connection.',
     'quota_exceeded': 'The provider refused the request because of quota or a rate limit. Check your account limits and retry later.',
     'model_unavailable': 'The selected model is unavailable to this account. Check the exact model ID and entitlement.',
@@ -40,6 +43,8 @@ def classify_error(error: BaseException) -> str:
     if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
         return 'timeout'
     value = str(error).lower()
+    if 'service has been disabled in this account' in value:
+        return 'account_disabled'
     if 'timed out' in value or 'timeout' in value:
         return 'timeout'
     if 'oauth_not_allowed_for_organization' in value or 'organization' in value and ('denied' in value or 'not allow' in value):
@@ -82,7 +87,7 @@ def usage_values(value) -> dict | None:
     return result if any(item is not None for item in result.values()) else None
 
 
-def result_record(route: str, model: str, *, code: str, latency_ms: int, usage=None,
+def result_record(route: str, model: str, *, code: str, latency_ms: int | None, usage=None,
                   identifier: str | None = None, kind: str = 'inference') -> dict:
     if route not in ROUTES or code not in MESSAGES or kind not in {'inference', 'connection_test'}:
         raise ValueError('Invalid activity metadata.')
@@ -90,7 +95,7 @@ def result_record(route: str, model: str, *, code: str, latency_ms: int, usage=N
         raise ValueError('Invalid connection identifier.')
     return {'record_id': str(uuid.uuid4()), 'id': identifier, 'kind': kind, 'route': route,
             'model': safe_model(model), 'status': 'success' if code == 'ok' else 'error',
-            'code': code, 'message': MESSAGES[code], 'latency_ms': max(0, min(int(latency_ms), 86400000)),
+            'code': code, 'message': MESSAGES[code], 'latency_ms': None if latency_ms is None else max(0, min(int(latency_ms), 86400000)),
             'usage': usage_values(usage), 'checked_at': datetime.now(timezone.utc).isoformat()}
 
 

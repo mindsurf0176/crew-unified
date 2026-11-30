@@ -15,6 +15,8 @@ def test_detected_cli_is_not_misrepresented_as_working_inference():
     assert report['installed'] and report['version'] == '1.4.6'
     assert not report['ready'] and not report['network_requests']
     assert report['auth_status'] == 'not_checked'
+    assert report['consumer_subscription_supported'] is False
+    assert report['policy_doc'] == 'https://antigravity.google/docs/faq/'
     assert calls == [['/official/agy', '--version']]
 
 

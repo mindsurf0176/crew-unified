@@ -119,3 +119,11 @@ was separately installed and checked for its resource pin, private-home defaults
 protected agent-spec helper and installed-distribution repackaging. Public source
 and wheel/sdist validation passed. Cross-platform checks run in the
 [Source checks workflow](https://github.com/mindsurf0176/crew-unified/actions/workflows/ci.yml).
+
+Subsequent Antigravity diagnostics distinguish a provider's service-disabled
+warning from a successful model response, even if ACP ends the turn normally.
+Only a fixed account-disabled activity code is retained; unknown latency and
+usage remain unknown. A diagnostic receipt cannot register a provider route.
+CLI 1.5.20's ACP metadata is not a verified complete native-tool ceiling, and the
+official consumer-plan wrapper policy is documented separately. The local suite
+passes 392 tests with 10 Windows-specific cases excluded after these changes.

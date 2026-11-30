@@ -38,6 +38,7 @@ def test_retention_and_unknown_usage_never_invent_zero_tokens(tmp_path, monkeypa
 
 @pytest.mark.parametrize('message,code', [
     ('HTTP 400; check connection, quota and model access.', 'provider_error'),
+    ('This service has been disabled in this account. SECRET', 'account_disabled'),
     ('HTTP 401 key SECRET', 'auth_required'), ('HTTP 403 SECRET', 'organization_denied'),
     ('oauth_not_allowed_for_organization SECRET', 'organization_denied'),
     ('HTTP 429 SECRET', 'quota_exceeded'), ('HTTP 404 SECRET', 'model_unavailable'),
@@ -46,6 +47,21 @@ def test_retention_and_unknown_usage_never_invent_zero_tokens(tmp_path, monkeypa
 ])
 def test_error_classification_returns_codes_only(message, code):
     assert classify_error(RuntimeError(message)) == code
+
+
+def test_disabled_account_receipt_does_not_enable_provider_or_expose_response(tmp_path):
+    from kiro_unified.catalog import parse_route
+    store = ActivityStore(tmp_path / 'home')
+    record = result_record('antigravity-login', 'gemini-3.8-flash-low',
+                           code='account_disabled', latency_ms=None, kind='connection_test')
+    record['response'] = 'PRIVATE-RESPONSE'
+    store.append(record)
+    saved = store.snapshot()['records'][0]
+    assert saved['code'] == 'account_disabled' and saved['status'] == 'error'
+    assert saved['latency_ms'] is None and saved['usage'] is None
+    assert 'PRIVATE' not in json.dumps(saved)
+    with pytest.raises(ValueError):
+        parse_route('antigravity-login/gemini-3.8-flash-low')
 
 
 @pytest.mark.asyncio

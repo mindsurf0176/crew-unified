@@ -13,6 +13,7 @@ import subprocess
 
 AUTH_DOC = 'https://antigravity.google/docs/install/'
 SDK_SOURCE = 'https://github.com/google-antigravity/antigravity-sdk-python/blob/97c5c53d0741c601ea8c2401497cad3b5ee8dc98/google/antigravity/connections/local/local_connection_config.py'
+POLICY_DOC = 'https://antigravity.google/docs/faq/'
 
 
 def capability_status(*, binary: str | None = None, run=None) -> dict:
@@ -22,7 +23,8 @@ def capability_status(*, binary: str | None = None, run=None) -> dict:
               'code': 'cli_incompatible' if binary else 'setup_required',
               'auth_status': 'not_checked', 'network_requests': False,
               'inference_only_ceiling_verified': False, 'subscription_sdk_supported': False,
-              'note': 'The signed-in Antigravity CLI has no verified empty-tool, no-hook, no-MCP transport in this release. No inference or API fallback is attempted.'}
+              'consumer_subscription_supported': False, 'policy_doc': POLICY_DOC,
+              'note': 'Antigravity consumer plans do not support wrapping the CLI in third-party coding agents. This connection remains disabled; no inference or API fallback is attempted.'}
     if binary:
         try:
             report = run([binary, '--version'], capture_output=True, text=True,
@@ -65,7 +67,7 @@ def available_models(*, binary: str | None = None, run=None) -> dict:
 def require_subscription_ceiling() -> None:
     """Refuse before touching credentials, starting a model or changing billing."""
     from .providers import ProviderError
-    raise ProviderError('Antigravity subscription inference is not enabled: this CLI has no verified empty-tool, no-hook and no-MCP transport. The SDK API-key route is not used as a fallback.',
+    raise ProviderError('Antigravity subscription inference is not enabled: consumer plans do not support third-party coding-agent wrappers, and a complete inference-only ceiling is unverified. The SDK API-key route is not used as a fallback.',
                         code='cli_incompatible')
 
 
