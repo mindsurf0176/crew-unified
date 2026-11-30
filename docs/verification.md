@@ -52,3 +52,36 @@ CI passes 273 tests with five POSIX-specific cases excluded; its wheel/sdist and
 public artifact checks also pass. [Three-platform workflow](https://github.com/mindsurf0176/crew-unified/actions/runs/46332903436). These results remain separate from GUI and live
 provider acceptance. Upstream native Windows full-host isolation is unavailable,
 and the Unified harness explicitly refuses that deployment. See [Windows](windows.md).
+
+## Installation, parity and activity alpha 0.1.0a4
+
+The isolated macOS source installation completed exact-source fetch, checked patch,
+private venv/dependency installation, SPA build/stage, actual OS sandbox preflight
+and authoritative locked configuration. Later settings edits survived real
+rollback and launcher removal; credentials/source and modified launchers remained.
+The final patch was applied and the installed product was refreshed for new hooks.
+
+The pinned Codex build helper fetched, patched and compiled a new executable on
+macOS. Its artifact manifest and upstream notices were generated locally. A real
+text request succeeded and a generated red test image produced the expected color
+without a provider tool call. An isolated common-runtime turn used the maintainer's
+Codex login for write/read tools, approvals, command hook, restrictive path refusal,
+session persistence/restore and read-only mode. This does not certify the other
+providers, signed desktop installation or a complete Windows/WSL walkthrough.
+
+Browser QA exercised connection-test success/failure, activity and first-connection
+state at 1440/390 using synthetic profiles/bridges. The real private confirmation
+queue was approved once through the authenticated browser UI; default/no-answer
+remained denied. Activity excludes prompts, response bodies and credentials. Costs
+are not estimated and unknown token fields remain unknown.
+
+The official Antigravity catalog was queried separately without inference. Fresh
+HOME isolation could not retain catalog access; no unsupported subscription
+transport or API-key fallback was used. See [Antigravity](antigravity.md).
+
+Local final suite: 363 passed, 10 Windows-specific cases excluded. The three-OS
+[workflow](https://github.com/mindsurf0176/crew-unified/actions/runs/46344548011)
+passed tests, wheel/sdist builds and public artifact checks. Windows: 364 passed,
+9 platform-specific cases excluded. WSL bootstrap uses a packaged wheel and does
+not require locating the original source checkout; a real WSL2 desktop remains
+unverified. New hook confirmation API checks include CSRF refusal and nonce hiding.

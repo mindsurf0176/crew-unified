@@ -17,8 +17,10 @@ Before public alpha:
 
 Before installation beta:
 
-- [ ] Fresh supported-machine installation and removal, preserving unrelated Crew settings.
-- [ ] Reproduce the Codex source build and record an artifact manifest per platform.
+- [x] Fresh isolated macOS source installation and removal, preserving unrelated/later settings.
+- [ ] Signed desktop installation and Windows/WSL GUI acceptance.
+- [x] Reproduce the pinned Codex macOS source build and verify live text/image inference.
+- [ ] Reproduce Linux/Windows Codex builds and record platform artifact manifests.
 - [ ] Verify live authorized Claude/Gemini/API routes; no key is issued by tests.
 - [ ] Record a real supported-app walkthrough; do not substitute screenshots of mock UI.
 
@@ -29,3 +31,9 @@ GitHub creation, package uploads and releases are separate explicit operations.
 Windows alpha 0.1.0a3 adds native management, private storage and transports with
 Windows CI. It does not bypass the pinned host's missing Windows OS sandbox.
 Windows/WSL desktop walkthroughs and live-account acceptance remain beta gates.
+
+Alpha 0.1.0a4 adds one-command isolated source setup, optional pinned Codex build,
+field-preserving rollback, native image inputs, additional bounded hooks, explicit
+owner confirmation, connection probes and private metadata-only request activity.
+Antigravity subscription inference is blocked until a complete inference-only
+interface is verified; SDK API billing is never substituted for that login.
