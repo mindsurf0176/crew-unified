@@ -17,6 +17,9 @@ TEXT = {"text": "Done", "tool": None, "arguments": {}}
 CALL = {"text": "Reading", "tool": "@crew/read", "arguments": {"path": "README"}}
 LOGIN_TEXT = {"text": "Done", "tool": None, "arguments_json": "{}"}
 LOGIN_CALL = {"text": "Reading", "tool": "@crew/read", "arguments_json": '{"path":"README"}'}
+CODEX_TEXT = {"text": "Done", "tool": None, "arguments_tree": []}
+CODEX_CALL = {"text": "Reading", "tool": "@crew/read", "arguments_tree": [{"key": "path", "value": "README"}]}
+
 
 
 def test_parse_action_keeps_real_tool_name_and_validates_arguments():
@@ -299,7 +302,7 @@ async def test_codex_only_uses_verified_empty_tool_policy_build(monkeypatch, tmp
         if "--help" in argv:
             return "--kiro-inference-only --ignore-user-config --ignore-rules"
         calls.append((argv, env))
-        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(LOGIN_CALL))
+        Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(CODEX_CALL))
         return json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "decision"}})
 
     monkeypatch.setattr(p, "_run_cli", fake_run)
@@ -443,7 +446,7 @@ async def test_login_effort_reaches_actual_cli_argument(route, monkeypatch, tmp_
             return "--kiro-inference-only --safe-mode --tools --strict-mcp-config --json-schema --no-session-persistence --effort"
         requests.append(argv)
         if route == "codex-login":
-            Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(LOGIN_TEXT))
+            Path(argv[argv.index("--output-last-message") + 1]).write_text(json.dumps(CODEX_TEXT))
             return json.dumps({"type": "item.completed", "item": {"type": "agent_message"}})
         return json.dumps({"structured_output": LOGIN_TEXT})
     monkeypatch.setattr(p, "_run_cli", fake_run)

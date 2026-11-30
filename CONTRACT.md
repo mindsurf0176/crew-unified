@@ -18,3 +18,10 @@ Python 3.12+, asyncio. Package src/kiro_unified.
 
 ## engine.py / server.py (parent owned)
 Common deterministic tool execution, MCP clients and protocol. Tools use Kiro names (execute_bash command, fs_read path, fs_write path/content, glob pattern, grep pattern/path, web_fetch url, code query/path (read-only source search), @server/tool args). `Engine` receives spec, Provider, Policy and async callback approval(tool,args)->bool. Model-specific code must never own a tool or bypass common policy.
+
+
+## Codex decision wire
+
+Codex login requests use CODEX_DECISION_SCHEMA with typed arguments_tree entries. JSON objects nest as {entries:[{key,value}]}; arrays and scalar values remain typed. Literal strings are never parsed as a second JSON document. Duplicate keys, invalid wire objects, nonfinite values and depth/node overflow are refused before canonical Action validation. Canonical stored history remains unchanged and is projected onto the selected wire schema at prompt creation. Claude/Gemini CLI retain their existing arguments_json protocol.
+
+Only malformed serialization can receive one fresh inference within the original CLI time budget; no rejected decision reaches execution. Unknown tools, invalid tool arguments, policy refusals and transport failures do not receive a formatting retry. After decoding, parse_action still validates the offered tool identity and its original inputSchema.

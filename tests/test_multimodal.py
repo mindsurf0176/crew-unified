@@ -80,7 +80,7 @@ async def test_codex_image_is_private_native_attachment_not_base64_prompt(tmp_pa
         assert image.read_bytes() == base64.b64decode(PNG)
         assert PNG not in prompt and '--tools' not in argv
         assert '--kiro-inference-only' in argv
-        Path(argv[argv.index('--output-last-message') + 1]).write_text(json.dumps(FINAL))
+        Path(argv[argv.index('--output-last-message') + 1]).write_text(json.dumps({'text':'A pixel.','tool':None,'arguments_tree':[]}))
         return json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 10, 'output_tokens': 2}})
     monkeypatch.setattr(p, '_run_cli', run)
     provider = p.LoginProvider('codex-login')

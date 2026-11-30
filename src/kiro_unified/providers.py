@@ -23,6 +23,8 @@ from .private_storage import private_directory, create_private
 from .messages import canonical_messages, text_messages
 from jsonschema import ValidationError, validate
 
+from .login_decision import CODEX_DECISION_SCHEMA, encode_arguments, decode_arguments
+
 
 class ProviderError(RuntimeError):
     """A transport failed without exposing its credentials or provider body."""
@@ -30,6 +32,10 @@ class ProviderError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.diagnostics = diagnostics or {}
+
+
+class LoginDecisionError(ProviderError):
+    """A malformed decision that has never reached the executor."""
 
 
 def _provider_http_error(response: httpx.Response, route: str) -> ProviderError:
@@ -477,23 +483,67 @@ async def _run_cli(argv: list[str], *, prompt: str = "", env: dict[str, str], cw
     return stdout.decode(errors="replace")
 
 
-def _login_prompt(messages: list[dict], tools: list[dict], cwd: str) -> str:
-    return json.dumps({"instruction": "Return exactly one JSON action matching the schema. Do not run any native tool. The common runtime executes requested tools after Kiro policy and approval. arguments_json must be a JSON object serialized as a string. Use tool=null and arguments_json=\"{}\" for a final text response.",
-                       "schema": LOGIN_SCHEMA, "working_directory": cwd, "messages": text_messages(_messages(messages)),
+def _login_prompt(messages: list[dict], tools: list[dict], cwd: str, *, structured: bool = False) -> str:
+    history = text_messages(_messages(messages))
+    for message in history:
+        if message["role"] != "assistant":
+            continue
+        try:
+            action = json.loads(message["content"])
+            validate(action, ACTION_SCHEMA)
+            if structured:
+                wire = {"text": action["text"], "tool": action["tool"],
+                        "arguments_tree": encode_arguments(action["arguments"])}
+            else:
+                wire = {"text": action["text"], "tool": action["tool"],
+                        "arguments_json": json.dumps(action["arguments"], ensure_ascii=False)}
+            message["content"] = json.dumps(wire, ensure_ascii=False)
+        except (json.JSONDecodeError, ValidationError, ValueError, TypeError):
+            continue  # Historical prose remains data, not a new decision.
+    if structured:
+        instruction = (
+            "Return exactly one JSON action matching the schema. Do not run any native tool. "
+            "The common runtime executes requested tools after Kiro policy and approval. "
+            "arguments_tree is a list of key/value entries. JSON objects inside values are "
+            "represented as {entries: [key/value entries]}; arrays stay arrays and scalar values "
+            "stay scalars. Do not serialize arguments or argument values as JSON strings. "
+            "The decoded arguments object must match the selected tool's original input schema. "
+            "Preserve literal quotes, newlines and backslashes in string values. "
+            "For final text use tool=null and arguments_tree=[].")
+    else:
+        instruction = (
+            "Return exactly one JSON action matching the schema. Do not run any native tool. "
+            "The common runtime executes requested tools after Kiro policy and approval. "
+            "arguments_json must be a JSON object serialized as a string. "
+            "Use tool=null and arguments_json=\"{}\" for a final text response.")
+    return json.dumps({"instruction": instruction,
+                       "schema": CODEX_DECISION_SCHEMA if structured else LOGIN_SCHEMA,
+                       "working_directory": cwd, "messages": history,
                        "available_tools": _tools(tools)}, ensure_ascii=False)
 
 
-def _login_action(value: Any, tools: list[dict]) -> Action:
+def _login_action(value: Any, tools: list[dict], *, structured: bool = False) -> Action:
     if isinstance(value, str):
         try:
             value = json.loads(value)
-        except json.JSONDecodeError:
-            raise ProviderError("The login model did not return a complete JSON decision.") from None
-    try:
-        validate(value, LOGIN_SCHEMA)
-        arguments = json.loads(value["arguments_json"])
-    except (ValidationError, json.JSONDecodeError):
-        raise ProviderError("The login model returned an invalid decision shape.") from None
+        except (json.JSONDecodeError, RecursionError):
+            raise LoginDecisionError("The login model did not return a complete JSON decision.") from None
+    if structured:
+        if (not isinstance(value, dict) or set(value) != {"text", "tool", "arguments_tree"}
+                or not isinstance(value["text"], str)
+                or value["tool"] is not None and not isinstance(value["tool"], str)):
+            raise LoginDecisionError("The login model returned an invalid structured decision shape.")
+        try:
+            arguments = decode_arguments(value["arguments_tree"])
+        except ValueError:
+            raise LoginDecisionError("The login model returned invalid structured arguments.") from None
+    else:
+        try:
+            validate(value, LOGIN_SCHEMA)
+            arguments = json.loads(value["arguments_json"])
+        except (ValidationError, json.JSONDecodeError, RecursionError):
+            raise LoginDecisionError("The login model returned an invalid decision shape.") from None
+    # Tool identity, argument schema and text-only invariants remain authoritative.
     return parse_action({"text": value["text"], "tool": value["tool"], "arguments": arguments}, tools)
 
 
@@ -551,6 +601,23 @@ class LoginProvider(Provider):
         self.route = route
 
     async def generate(self, messages: list[dict], tools: list[dict], *, model: str, cwd: str, effort: str = "") -> Action:
+        try:
+            async with asyncio.timeout(CLI_TIMEOUT):
+                try:
+                    return await self._generate(messages, tools, model=model, cwd=cwd, effort=effort)
+                except LoginDecisionError:
+                    if self.route != "codex-login":
+                        raise
+                    correction = {"role": "system", "content":
+                        "The previous malformed decision was discarded without executing any tool. "
+                        "Return one decision using the supplied typed schema and arguments_tree entries. "
+                        "Keep strings literal; do not JSON-encode argument values. "
+                        "For final text use tool=null and arguments_tree=[]."}
+                    return await self._generate([*messages, correction], tools, model=model, cwd=cwd, effort=effort)
+        except TimeoutError:
+            raise ProviderError("The login CLI exceeded its inference time limit.") from None
+
+    async def _generate(self, messages: list[dict], tools: list[dict], *, model: str, cwd: str, effort: str = "") -> Action:
         self.latest_usage = None
         history = _messages(messages)
         images = [image for message in history for image in message.get('images', [])]
@@ -569,13 +636,13 @@ class LoginProvider(Provider):
         with tempfile.TemporaryDirectory(prefix="kiro-inference-", dir=os.environ.get("KIRO_UNIFIED_SCRATCH")) as scratch:
             scratch = str(Path(scratch).resolve() / 'private')
             private_directory(Path(scratch))
-            prompt = _login_prompt(messages, tools, cwd)
+            prompt = _login_prompt(messages, tools, cwd, structured=self.route == "codex-login")
             if self.route == "codex-login":
                 help_text = await _run_cli([binary, "--help"], env=env, cwd=scratch)
                 if "--kiro-inference-only" not in help_text:
                     raise ProviderError("KIRO_CODEX_INFERENCE_BIN does not expose the verified inference-only contract.")
                 schema = Path(scratch) / "action-schema.json"
-                schema.write_text(json.dumps(LOGIN_SCHEMA), encoding="utf-8")
+                schema.write_text(json.dumps(CODEX_DECISION_SCHEMA), encoding="utf-8")
                 output = Path(scratch) / "decision.json"
                 env["KIRO_CODEX_INFERENCE_ONLY"] = "1"
                 argv = [binary, "--kiro-inference-only", "--ignore-user-config", "--ignore-rules", "--ephemeral",
@@ -664,7 +731,7 @@ class LoginProvider(Provider):
                         self.latest_usage = _actual_usage(event, self.route)
                 if not output.is_file():
                     raise ProviderError("The inference-only Codex build returned no final decision.")
-                return _login_action(output.read_text(encoding="utf-8"), tools)
+                return _login_action(output.read_text(encoding="utf-8"), tools, structured=True)
         try:
             if images and self.route == 'claude-login':
                 events = [json.loads(line) for line in raw.splitlines() if line.strip()]
