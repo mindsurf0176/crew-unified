@@ -468,6 +468,9 @@ class Policy:
     def _sensitive(self, path: Path) -> bool:
         candidates = (path, path.resolve())
         protected = [self.home / x for x in (".aws", ".ssh", ".gnupg", ".midway", ".netrc", ".codex/auth.json", ".claude/.credentials.json", ".claude.json", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/mcp-oauth-tokens.json", ".kiro/crew/.env", ".kiro/crew/.local_secret", ".kiro/crew/token_signing.key", ".kiro/crew/.vault", ".kiro/crew/notion-oauth", ".kiro/crew/auth-store-staging")]
+        from .mcp_registry import agent_spec_masks, registry_masks
+        protected.extend(registry_masks(home=self.home))
+        protected.extend(agent_spec_masks(home=self.home))
         for candidate in candidates:
             name = candidate.as_posix().casefold()
             if any(name == base.as_posix().casefold() or name.startswith(base.as_posix().casefold().rstrip("/") + "/") for base in protected):

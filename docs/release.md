@@ -20,6 +20,7 @@ Before installation beta:
 - [x] Fresh isolated macOS source installation and removal, preserving unrelated/later settings.
 - [ ] Signed desktop installation and Windows/WSL GUI acceptance.
 - [x] Reproduce the pinned Codex macOS source build and verify live text/image inference.
+- [x] Initialize a fresh isolated Crew gateway session and verify a real Codex file-read response.
 - [ ] Reproduce Linux/Windows Codex builds and record platform artifact manifests.
 - [ ] Verify live authorized Claude/Gemini/API routes; no key is issued by tests.
 - [ ] Record a real supported-app walkthrough; do not substitute screenshots of mock UI.

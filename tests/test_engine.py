@@ -215,3 +215,21 @@ async def test_code_is_source_search_and_cannot_execute_python(tmp_path):
         await runtime.execute("code", {"query": "example_function", "code": "open('bypass.txt', 'w').write('NO')"})
     assert not (tmp_path / "bypass.txt").exists()
     assert len(approvals) == 1
+
+
+@pytest.mark.asyncio
+async def test_mcp_catalog_startup_failure_names_server_without_raw_error(tmp_path, monkeypatch):
+    import kiro_unified.engine as engine_module
+    from kiro_unified.rpc import RpcError
+    closed = []
+    class BrokenCatalog:
+        def __init__(self, entry, cwd):pass
+        async def start(self):pass
+        async def tools(self):raise RpcError('Internal error PRIVATE-SERVER-DETAIL')
+        async def close(self):closed.append(True)
+    monkeypatch.setattr(engine_module, 'McpClient', BrokenCatalog)
+    runtime, _, _ = make_engine(tmp_path, spec=agent(tools=['@fixture']))
+    with pytest.raises(RpcError, match='MCP fixture: tool discovery failed') as error:
+        await runtime.start([{'name':'fixture','command':'unused'}])
+    assert 'PRIVATE-SERVER-DETAIL' not in str(error.value)
+    assert closed

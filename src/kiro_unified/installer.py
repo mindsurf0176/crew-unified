@@ -52,10 +52,21 @@ def integration_files() -> tuple[dict, bytes]:
     return manifest, patch
 
 
+def broker_socket_path(home: Path) -> Path:
+    """Use a compact socket within the existing protected private home."""
+    path = home / 'm.sock'
+    if os.name != 'nt':
+        limit = 104 if sys.platform == 'darwin' else 108
+        if len(os.fsencode(path)) + 1 > limit:
+            raise InstallError('Crew home is too long for its Unix broker socket. Select a shorter absolute --home path.')
+    return path
+
+
 def installation_plan(root: Path, *, home: Path | None = None, model: str = 'codex-login/auto',
-                      codex_bin: Path | None = None, build_codex: bool = False) -> dict:
+                      codex_bin: Path | None = None, build_codex: bool = False, reuse_global_mcp_settings: bool = False) -> dict:
     root = checked_path(root)
     home = checked_path(home or root / 'home')
+    socket_path = broker_socket_path(home)
     if root == Path.home() or root == Path(root.anchor):
         raise InstallError('Choose a dedicated installation directory.')
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
@@ -69,13 +80,17 @@ def installation_plan(root: Path, *, home: Path | None = None, model: str = 'cod
         raise InstallError('--build-codex applies only to a codex-login model.')
     if codex_bin:
         codex_bin = checked_path(codex_bin)
+    global_kiro_home = None
+    if reuse_global_mcp_settings:
+        global_kiro_home = str(Path(os.environ.get('KIRO_HOME') or str(Path.home() / '.kiro')).expanduser().resolve())
     pin, _patch = integration_files()
     return {'schema': 1, 'root': str(root), 'home': str(home), 'model': route + '/' + native,
-            'codex_bin': str(codex_bin) if codex_bin else None, 'build_codex': build_codex,
+            'codex_bin': str(codex_bin) if codex_bin else None, 'build_codex': build_codex, 'broker_socket_path': str(socket_path),
+            'reuse_global_mcp_settings': reuse_global_mcp_settings, 'global_kiro_home': global_kiro_home,
             'crew_source': str(root / 'crew-source'), 'python': str(root / 'venv/bin/python'),
             'upstream': pin['upstream'], 'base_commit': pin['base_commit'],
             'patch_sha256': pin['patch_sha256'], 'version': __version__,
-            'will': ['fetch the exact upstream source commit', 'apply the bundled checked patch',
+            'will': ['route managed Core/cron/guide/mate through the host broker without enabling sharing', 'fetch the exact upstream source commit', 'apply the bundled checked patch',
                      'install Python dependencies in a private virtual environment',
                      'build and stage the upstream frontend', 'validate the host sandbox',
                      'save selected agent fields with a private rollback record', 'write local launch commands'],
@@ -106,9 +121,13 @@ def _json_call(python: Path, operation: str, request: dict, *, env: dict) -> dic
                                 input=json.dumps(request), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding='utf-8', env=env, cwd=python.parent, timeout=120)
         response = json.loads(result.stdout)
+        if response.get('code') == 'managed_mcp_opt_out':
+            raise InstallError('Existing MCP settings explicitly disable required managed host routes. Choose a new home or configure those routes explicitly; the opt-out was not overwritten.')
         if result.returncode or response.get('ok') is not True:
             raise ValueError
         return response
+    except InstallError:
+        raise
     except (OSError, ValueError, subprocess.SubprocessError):
         raise InstallError('The isolated Crew environment could not verify or apply setup. Check sandbox availability and config.local.json conflicts.') from None
 
@@ -174,11 +193,15 @@ def _own_wheel(destination: Path) -> Path:
     return target
 
 
-def setup_environment(root: Path, home: Path, *, codex_bin: str | None = None) -> dict[str, str]:
+def setup_environment(root: Path, home: Path, *, codex_bin: str | None = None, global_kiro_home: str | None = None) -> dict[str, str]:
     env = tool_env()
-    env.update(KIROCREW_HOME=str(home), KIRO_UNIFIED_BIN=str(root / 'venv/bin/kiro-unified'),
+    env.update(KIROCREW_HOME=str(home), KIRO_HOME=str(home / 'kiro'), KIRO_UNIFIED_BIN=str(root / 'venv/bin/kiro-unified'),
                KIRO_UNIFIED_SCRATCH=str(root / 'scratch'), PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
     env['PATH'] = str(root / 'venv/bin') + os.pathsep + env.get('PATH', '')
+    if global_kiro_home:
+        env['KIRO_UNIFIED_GLOBAL_KIRO_HOME'] = global_kiro_home
+    else:
+        env.pop('KIRO_UNIFIED_GLOBAL_KIRO_HOME', None)
     if codex_bin:
         env['KIRO_CODEX_INFERENCE_BIN'] = codex_bin
     else:
@@ -280,7 +303,7 @@ def install(plan: dict, *, run=_run, json_call=_json_call) -> dict:
         phase('frontend', [str(python), '-I', '-m', 'kiro_crew.frontend', 'stage', str(source)])
         state['phase'] = 'sandbox-check'
         write_private(root / 'installation.json', json.dumps(state).encode())
-        host_env = setup_environment(root, home, codex_bin=plan['codex_bin'])
+        host_env = setup_environment(root, home, codex_bin=plan['codex_bin'], global_kiro_home=plan.get('global_kiro_home'))
         json_call(python, 'preflight', {'home': str(home)}, env=host_env)
         pending_record = home / 'auth-store-staging/crew-unified-setup' / ('rollback-' + uuid.uuid4().hex + '.json')
         state.update(phase='configuring', rollback_record=str(pending_record))
@@ -292,7 +315,7 @@ def install(plan: dict, *, run=_run, json_call=_json_call) -> dict:
         raise InstallError('The config transaction returned a different rollback journal; use rollback to recover the pending operation.')
     state.update(phase='configured', rollback_record=str(pending_record), profile_seeded=applied.get('profile_seeded', False))
     write_private(root / 'installation.json', json.dumps(state).encode())
-    scripts = _launch_scripts(root, home, codex_bin=plan['codex_bin'])
+    scripts = _launch_scripts(root, home, codex_bin=plan['codex_bin'], global_kiro_home=plan.get('global_kiro_home'))
     state.update(phase='installed', installed=True)
     state['owned_files'] = [str(path) for path in scripts]
     state['launcher_hashes'] = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in scripts}
@@ -301,13 +324,13 @@ def install(plan: dict, *, run=_run, json_call=_json_call) -> dict:
             'note': 'Installed in a separate home. Sign-in, model entitlement and an actual Crew tool turn remain to be verified.'}
 
 
-def _launch_scripts(root: Path, home: Path, *, codex_bin: str | None) -> list[Path]:
+def _launch_scripts(root: Path, home: Path, *, codex_bin: str | None, global_kiro_home: str | None = None) -> list[Path]:
     commands = {
         'start-crew': [str(root / 'venv/bin/python'), '-I', '-m', 'kiro_crew', 'gateway', '--port', 'auto', '--no-tunnel'],
         'dashboard': [str(root / 'venv/bin/python'), '-I', '-m', 'kiro_unified.cli', 'dashboard', '--home', str(home)],
     }
-    selected = {key: value for key, value in setup_environment(root, home, codex_bin=codex_bin).items()
-                if key in ('KIROCREW_HOME', 'KIRO_UNIFIED_BIN', 'KIRO_CODEX_INFERENCE_BIN', 'KIRO_UNIFIED_SCRATCH')}
+    selected = {key: value for key, value in setup_environment(root, home, codex_bin=codex_bin, global_kiro_home=global_kiro_home).items()
+                if key in ('KIROCREW_HOME', 'KIRO_HOME', 'KIRO_UNIFIED_GLOBAL_KIRO_HOME', 'KIRO_UNIFIED_BIN', 'KIRO_CODEX_INFERENCE_BIN', 'KIRO_UNIFIED_SCRATCH')}
     created = []
     for name, argv in commands.items():
         script = '#!/bin/sh\nset -eu\n' + ''.join('export ' + key + '=' + shlex.quote(value) + '\n' for key, value in selected.items())
@@ -325,7 +348,7 @@ def rollback(root: Path, *, json_call=_json_call) -> dict:
     state = json.loads(read_private(root / 'installation.json'))
     if state.get('root') != str(root) or state.get('phase') not in ('installed', 'configured', 'configuring'):
         raise InstallError('No completed matching installation is recorded. Incomplete source/dependency files are retained for inspection.')
-    env = setup_environment(root, Path(state['home']), codex_bin=state.get('codex_bin'))
+    env = setup_environment(root, Path(state['home']), codex_bin=state.get('codex_bin'), global_kiro_home=state.get('global_kiro_home'))
     result = json_call(root / 'venv/bin/python', 'rollback',
                        {'home': state['home'], 'rollback_record': state['rollback_record']}, env=env)
     state.update(phase='rolled-back', installed=False)
@@ -366,7 +389,7 @@ def uninstall(root: Path, *, json_call=_json_call) -> dict:
             'note': 'Setup-owned settings/unchanged launchers removed. Source, dependencies, credentials and all user files retained; inspect before removing the installation directory manually.'}
 
 
-def wsl_setup(*, distro: str, linux_root: str | None, model: str, install_requested: bool, codex_bin: str | None = None, build_codex: bool = False) -> dict:
+def wsl_setup(*, distro: str, linux_root: str | None, model: str, install_requested: bool, codex_bin: str | None = None, build_codex: bool = False, reuse_global_mcp_settings: bool = False) -> dict:
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', distro):
         raise InstallError('Use an installed WSL distribution name without spaces or shell syntax.')
     if linux_root and (not linux_root.startswith('/') or linux_root.startswith('/mnt/') or '\\' in linux_root):
@@ -374,7 +397,7 @@ def wsl_setup(*, distro: str, linux_root: str | None, model: str, install_reques
     if codex_bin and (not codex_bin.startswith('/') or '\\' in codex_bin):
         raise InstallError('The WSL Codex binary must be an absolute Linux executable path.')
     report = {'platform': 'WSL2', 'distribution': distro, 'root': linux_root or '~/.local/share/crew-unified',
-              'model': model, 'installed': False,
+              'model': model, 'installed': False, 'reuse_global_mcp_settings': reuse_global_mcp_settings,
               'prerequisites': ['WSL2 distribution already installed', 'Linux Python 3.12+, Git, Node22.12/npm',
                                 'working upstream Linux credential-isolation sandbox'],
               'note': 'The full host, provider CLIs, credentials and Python environment stay inside Linux. Native Windows isolation is never disabled.'}
@@ -405,6 +428,7 @@ subprocess.run([str(python),'-I','-m','pip','--isolated','--cache-dir',str(boots
 command=[str(python),'-I','-m','kiro_unified.installer','--root',str(root),'--model',sys.argv[3],'--install']
 if sys.argv[4]: command += ['--codex-bin',sys.argv[4]]
 if sys.argv[5]=='1': command += ['--build-codex']
+if sys.argv[6]=='1': command += ['--reuse-global-mcp-settings']
 subprocess.run(command,check=True,env=launch_env)
 '''
         # An installed wheel is enough; Windows does not need a source checkout.
@@ -417,7 +441,7 @@ subprocess.run(command,check=True,env=launch_env)
             translated = subprocess.check_output([*base, 'wslpath', '-a', str(wheel)], text=True,
                                                  encoding='utf-8', timeout=30, env=tool_env()).strip()
             subprocess.run([*base, 'python3', '-I', '-c', script, translated, linux_root or '', model,
-                            codex_bin or '', '1' if build_codex else '0'], check=True, env=tool_env())
+                            codex_bin or '', '1' if build_codex else '0', '1' if reuse_global_mcp_settings else '0'], check=True, env=tool_env())
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise InstallError('WSL bootstrap failed. Install a WSL2 distribution and the listed Linux prerequisites, then retry with a new dedicated root.') from None
     return {**report, 'installed': True, 'bootstrap_input': 'packaged-wheel', 'launch': 'Run the reported Linux bin/start-crew through wsl.exe --distribution ' + distro + ' --exec.'}
@@ -430,6 +454,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--model', default='codex-login/auto')
     parser.add_argument('--codex-bin', type=Path)
     parser.add_argument('--build-codex', action='store_true', help='Explicitly build the pinned inference-only Codex with an existing Rust toolchain.')
+    parser.add_argument('--reuse-global-mcp-settings', '--reuse-global-kiro-settings', action='store_true',
+                        help='Explicitly reference original Kiro global MCP settings as a read source; keep generated agents private.')
     parser.add_argument('--install', action='store_true', help='Fetch/build/install the reviewed source in a separate home.')
     parser.add_argument('--rollback', action='store_true', help='Restore setup-owned config fields; retain source and user data.')
     parser.add_argument('--uninstall', action='store_true', help='Rollback and remove unchanged setup-owned launchers; keep user data/source.')
@@ -446,13 +472,13 @@ def main(argv: list[str] | None = None) -> int:
             if args.home or args.codex_bin or args.rollback or args.uninstall:
                 raise InstallError('Use Linux setup directly for custom homes, Codex binary paths or rollback.')
             parse_route(args.model)
-            result = wsl_setup(distro=args.wsl, linux_root=args.wsl_root, model=args.model, install_requested=args.install, codex_bin=args.wsl_codex_bin, build_codex=args.build_codex)
+            result = wsl_setup(distro=args.wsl, linux_root=args.wsl_root, model=args.model, install_requested=args.install, codex_bin=args.wsl_codex_bin, build_codex=args.build_codex, reuse_global_mcp_settings=args.reuse_global_mcp_settings)
         elif args.uninstall:
             result = uninstall(args.root)
         elif args.rollback:
             result = rollback(args.root)
         else:
-            result = installation_plan(args.root, home=args.home, model=args.model, codex_bin=args.codex_bin, build_codex=args.build_codex)
+            result = installation_plan(args.root, home=args.home, model=args.model, codex_bin=args.codex_bin, build_codex=args.build_codex, reuse_global_mcp_settings=args.reuse_global_mcp_settings)
             if args.install:
                 result = install(result)
         print(json.dumps(result, ensure_ascii=False, indent=2))

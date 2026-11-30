@@ -61,6 +61,32 @@ and authoritative locked configuration. Later settings edits survived real
 rollback and launcher removal; credentials/source and modified launchers remained.
 The final patch was applied and the installed product was refreshed for new hooks.
 
+Fresh instances use a separate Kiro agent/settings home and do not import the
+operator's global MCP registry by default. Explicit global reuse changes only
+the read source. Synthetic checks against the actual patched Crew merge verify
+that private generated agents stay separate. Actual OS sandbox checks deny reads
+of the original registries and generated normal/crewmate agent copies, including
+custom roots. Tool policy also denies these paths and declared file resources.
+
+Fresh managed Core discovery exposed an integration error: starting it inside
+the runtime tried to initialize the host's protected audit trust store. Managed
+servers now use Crew's authenticated host broker; the runtime masks remain.
+Setup journals individual broker fields and preserves later/unrelated edits.
+Direct managed-server fallback receives an explicit host-routing error.
+The broker socket uses a compact name inside the private home; setup checks the
+platform's Unix socket byte limit before downloading/building. Existing explicit
+socket choices and later owner edits remain protected by the rollback journal.
+
+The final acceptance ran a fresh isolated Crew gateway through its real HTTP
+chat/session endpoints, with the compact socket in the original deep install
+path. Managed Core/cron/guide/mate discovery and session initialization succeeded.
+The real Codex turn used `fs_read`; its final assistant response contained an
+unpredictable file marker and the session returned to `running: false`. The owned
+gateway was then stopped. This verifies a completed native-tool conversation,
+not merely chat acceptance or a tool receipt. It does not claim a managed Core
+tool invocation or a browser walkthrough of the Crew app. The working app/home
+was not modified.
+
 The pinned Codex build helper fetched, patched and compiled a new executable on
 macOS. Its artifact manifest and upstream notices were generated locally. A real
 text request succeeded and a generated red test image produced the expected color
@@ -79,9 +105,17 @@ The official Antigravity catalog was queried separately without inference. Fresh
 HOME isolation could not retain catalog access; no unsupported subscription
 transport or API-key fallback was used. See [Antigravity](antigravity.md).
 
-Local final suite: 363 passed, 10 Windows-specific cases excluded. The three-OS
+The initial a4 suite passed 363 tests, with 10 Windows-specific cases excluded. The three-OS
 [workflow](https://github.com/mindsurf0176/crew-unified/actions/runs/46344548011)
 passed tests, wheel/sdist builds and public artifact checks. Windows: 364 passed,
 9 platform-specific cases excluded. WSL bootstrap uses a packaged wheel and does
 not require locating the original source checkout; a real WSL2 desktop remains
 unverified. New hook confirmation API checks include CSRF refusal and nonce hiding.
+
+MCP isolation and host-routing hardening passes 390 local tests, with 10
+Windows-specific cases excluded. The updated patch checks and applies against a
+pristine pinned Crew source; 44 changed Python files compile. The rebuilt wheel
+was separately installed and checked for its resource pin, private-home defaults,
+protected agent-spec helper and installed-distribution repackaging. Public source
+and wheel/sdist validation passed. Cross-platform checks run in the
+[Source checks workflow](https://github.com/mindsurf0176/crew-unified/actions/workflows/ci.yml).

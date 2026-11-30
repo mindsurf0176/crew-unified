@@ -12,7 +12,7 @@ import threading
 from typing import Any
 import uuid
 
-from .engine import Engine, Tool
+from .engine import Engine, Tool, McpStartupError
 from .messages import canonical_messages, image_payload
 from . import __version__
 from .policy import load_spec, spec_from_dict
@@ -212,7 +212,10 @@ class Server:
             if not isinstance(history, list) or any(not isinstance(m, dict) for m in history):
                 raise RpcError('Saved session history is malformed.')
             engine.history = history
-        await engine.start(params.get('mcpServers') or [])
+        try:
+            await engine.start(params.get('mcpServers') or [])
+        except McpStartupError as error:
+            raise RpcError(str(error)) from None
         self.sessions[session_id], self.ceilings[session_id] = engine, ceiling
         if not self.standalone:
             self.bindings[session_id] = binding

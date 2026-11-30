@@ -34,6 +34,45 @@ def module_from_patch(name, path):
 
 
 @pytest.fixture
+def host_mirror_projection():
+    """Execute the shipped projection method against synthetic upstream seams."""
+    import ast
+    tree = ast.parse(added_source('src/kiro_crew/providers/mirrors/unified.py'))
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef))
+    method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == 'session_projection')
+    projection = SimpleNamespace(servers=[], allowlist=SimpleNamespace(grants=lambda name: True),
+        disabled_tools=(), disabled_servers=(), zero_tools=False, agent_spec={}, derived_spec_snapshot=None)
+    namespace = dict(Any=object, Collection=list, Mapping=__import__('collections.abc', fromlist=['Mapping']).Mapping,
+        SessionProjection=SimpleNamespace, CONTROL_PLANE_SERVERS=('kirocrew-core', 'kirocrew-cron'),
+        session_mcp_projection=lambda *args, **kwargs: projection,
+        withheld_servers=lambda restricted: frozenset({'kirocrew-guide', 'kirocrew-mate'}),
+        opencode_elements=lambda elements, **kwargs: list(elements),
+        is_session_bound_crew_stub=lambda stub, token: bool(token) and stub.get('bound_token') == token)
+    exec(compile(ast.Module(body=[method], type_ignores=[]), 'published-unified-mirror', 'exec'), namespace)
+    return lambda **kwargs: namespace['session_projection'](None, 'synthetic', **kwargs), projection
+
+
+@pytest.mark.parametrize('name', ['kirocrew-core', 'kirocrew-cron'])
+def test_managed_control_plane_cannot_fall_back_inside_credential_mask(host_mirror_projection, name):
+    project, projection = host_mirror_projection
+    projection.servers = [{'name': name, 'command': 'kirocrew', 'args': ['mcp-core'], 'env': []}]
+    with pytest.raises(ValueError, match='host broker routing'):
+        project()
+
+
+def test_broker_projection_preserves_allowlist_and_identity_bound_limit(host_mirror_projection):
+    project, projection = host_mirror_projection
+    projection.allowlist.grants = lambda name: name != 'kirocrew-mate'
+    stubs = [{'name': 'kirocrew-core'}, {'name': 'kirocrew-guide', 'bound_token': 'session'},
+             {'name': 'kirocrew-mate', 'bound_token': 'session'}]
+    result = project(stub_elements=stubs, session_token='session')
+    assert [row['name'] for row in result.params['mcpServers']] == ['kirocrew-core', 'kirocrew-guide']
+    result = project(stub_elements=stubs, session_token='different-session')
+    assert [row['name'] for row in result.params['mcpServers']] == ['kirocrew-core']
+    assert project().params['mcpServers'] == []
+
+
+@pytest.fixture
 def state_api():
     return module_from_patch('synthetic_unified_state', 'src/kiro_crew/acp/unified_state.py')
 
@@ -331,3 +370,30 @@ async def test_windows_host_refuses_missing_upstream_sandbox(host_harness, monke
     monkeypatch.setitem(harness.resolve_spawn.__func__.__globals__, 'os', SimpleNamespace(name='nt'))
     with pytest.raises(RuntimeError, match='credential-isolation sandbox'):
         await harness.resolve_spawn(SimpleNamespace(sandbox_mode='off'))
+
+
+def test_published_global_mcp_reader_respects_explicit_agent_home(tmp_path, monkeypatch):
+    """Exercise the shipped reader expression with a real competing HOME file.
+
+    Full patched-Crew import/source merge is additionally exercised by the fresh
+    installation acceptance proof; this source-contract test needs no Crew deps.
+    """
+    import ast
+    real_home = tmp_path / 'operator'
+    operator_registry = real_home / '.kiro/settings/mcp.json'
+    operator_registry.parent.mkdir(parents=True)
+    operator_registry.write_text(json.dumps({'mcpServers': {'operator-only': {'command': 'unused'}}}))
+    private_home = tmp_path / 'isolated/kiro'
+    private_registry = private_home / 'settings/mcp.json'
+    private_registry.parent.mkdir(parents=True)
+    private_registry.write_text(json.dumps({'mcpServers': {'isolated-only': {'command': 'unused'}}}))
+    monkeypatch.setenv('HOME', str(real_home))
+    monkeypatch.setenv('KIRO_HOME', str(private_home))
+    original = operator_registry.read_bytes()
+    block = PATCH.read_text(encoding='utf-8').split('diff --git a/src/kiro_crew/agent.py b/src/kiro_crew/agent.py\n', 1)[1].split('\ndiff --git ', 1)[0]
+    expression = next(line[1:] for line in block.splitlines() if line.startswith('+_KIRO_MCP_JSON = '))
+    namespace = {'Path': Path, 'kiro_home': lambda: Path(os.environ['KIRO_HOME'])}
+    exec(compile(ast.parse(expression), 'published-agent-registry-reader', 'exec'), namespace)
+    assert namespace['_KIRO_MCP_JSON'] == private_registry
+    assert set(json.loads(namespace['_KIRO_MCP_JSON'].read_text())['mcpServers']) == {'isolated-only'}
+    assert operator_registry.read_bytes() == original

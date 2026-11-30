@@ -213,7 +213,7 @@ new file mode 100644
 index 0000000..bee05bb
 --- /dev/null
 +++ b/src/kiro_crew/acp/harness/unified.py
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,358 @@
 +"""Crew's common policy runtime; inference is brokered outside its credential mask."""
 +
 +from __future__ import annotations
@@ -285,6 +285,10 @@ index 0000000..bee05bb
 +        )
 +        from kiro_crew import acp_tool_gate
 +
++        from kiro_unified.mcp_registry import agent_spec_masks, registry_masks
++        # Registries can contain plaintext MCP credentials. Only the host reads
++        # these files; runtime tools receive the projected, governed MCP entries.
++        hidden = tuple(dict.fromkeys((*hidden, *registry_masks(), *agent_spec_masks())))
 +        expose = acp_tool_gate.adapter_expose_files(self.backend, hidden)
 +        return SpawnPlan(
 +            argv=[binary], extra_hidden_dirs=hidden, extra_expose_files=expose, host_auth=True
@@ -1928,7 +1932,7 @@ new file mode 100644
 index 0000000..11457b9
 --- /dev/null
 +++ b/src/kiro_crew/providers/mirrors/unified.py
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,93 @@
 +"""Carry one consumed Kiro definition to the common policy runtime."""
 +
 +from __future__ import annotations
@@ -1936,7 +1940,7 @@ index 0000000..11457b9
 +from collections.abc import Collection, Mapping
 +from typing import Any
 +
-+from kiro_crew.acp.session_mcp import session_mcp_projection
++from kiro_crew.acp.session_mcp import CONTROL_PLANE_SERVERS, session_mcp_projection
 +from kiro_crew.agent_sdk.backends import ACP_BACKEND_UNIFIED
 +from kiro_crew.providers.mirrors.base import AgentConfigMirror, Concern
 +from kiro_crew.providers.mirrors.base import Disposition as _D
@@ -1996,6 +2000,12 @@ index 0000000..11457b9
 +        )
 +        withheld = withheld_servers(frozenset())
 +        kept = [element for element in projection.servers if element.get("name") not in withheld]
++        if any(element.get("name") in CONTROL_PLANE_SERVERS for element in kept):
++            raise ValueError(
++                "Unified managed MCP servers require host broker routing. "
++                "Enable their Routed Servers entries in MCP Management, "
++                "or rerun Crew Unified setup; keep credential isolation enabled."
++            )
 +        out = opencode_elements(
 +            kept, session_key=session_key, channel_id=channel_id, session_token=session_token
 +        )
@@ -5463,4 +5473,40 @@ index 20eb938..71b3a89 100644
    it('shows the backend label in sans font, with the id as a mono hint', () => {
      render(<ModelDropdownList
        models={[{ name: 'opus', displayName: 'Opus 5.5', description: '' }]}
-
+diff --git a/src/kiro_crew/agent.py b/src/kiro_crew/agent.py
+--- a/src/kiro_crew/agent.py
++++ b/src/kiro_crew/agent.py
+@@ -278,6 +278,7 @@ from kiro_crew.config.paths import (
+     ambient_agents_dir,
+     isolated_agents_dir,
+     kiro_agents_dir,
++    kiro_home,
+     shared_kiro_agents_writable,
+ )
+ from kiro_crew.env import (
+@@ -602,7 +603,9 @@ class SharedAgentHomeRefused(OSError):
+     """
+ 
+ 
+-_KIRO_MCP_JSON = Path.home() / ".kiro" / "settings" / "mcp.json"
++# Match the explicitly selected agent home: isolated instances must not
++# silently import the operator's machine-wide MCP registry.
++_KIRO_MCP_JSON = kiro_home() / "settings" / "mcp.json"
+ # Well-known Claude Code global MCP config. The core does not read this at
+ # rebuild/discovery/apply time (OSS is Kiro-only); a companion contributes it as
+ # a scope via the extra_mcp_scopes() CPP seam. Retained as the canonical path
+diff --git a/src/kiro_crew/agent_materialization/mcp_sources.py b/src/kiro_crew/agent_materialization/mcp_sources.py
+--- a/src/kiro_crew/agent_materialization/mcp_sources.py
++++ b/src/kiro_crew/agent_materialization/mcp_sources.py
+@@ -455,7 +455,10 @@ def merge_mcp_sources(config: dict) -> McpSources:
+             # @ref if it ever lands there.
+             config.setdefault("tools", []).append(f"@{_app_srv}")
+ 
+-    shared_mcp = user_json.load_mcp_servers(agent_mod._KIRO_MCP_JSON)
++    # Explicit source reuse is read-only: the private agent/write-home stays
++    # pinned to KIRO_HOME, and Unified masks both source registry files.
++    from kiro_unified.mcp_registry import global_registry_source
++    shared_mcp = user_json.load_mcp_servers(global_registry_source(agent_mod._KIRO_MCP_JSON))
+     for name, spec in shared_mcp.items():
+         if isinstance(spec, dict) and name not in managed_names:
+             # Copy so config never aliases the source dict — a later update()

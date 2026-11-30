@@ -71,7 +71,29 @@ For a fresh dashboard, setup also adds and selects the requested model connectio
 without copying a key or claiming live verification. An existing profile file,
 including an intentionally empty one, stays byte-for-byte unchanged.
 
-The default Crew home is `<root>/home`. `--home /your/separate/crew-home` can select
+Fresh setup routes only the managed Core, cron, guide and mate MCP servers
+through Crew's host broker. Sharing/pooling stays off by default; an existing
+explicit sharing choice is retained. Explicit per-server routing opt-outs are
+not overridden: setup refuses and reports them. These broker changes are journaled
+as individual leaves, including the compact `<home>/m.sock` broker socket, so rollback preserves unrelated broker settings and later
+owner edits. MCP approval and audit checks remain enforced.
+
+The default Crew home is `<root>/home`. Unix socket path limits are checked before installation; if the selected home is too long, choose a shorter absolute `--home` path. Generated agents and Kiro settings use
+`KIRO_HOME=<new home>/kiro`; your parent shell and working Crew/CLI configuration
+are not changed. User HOME and the existing provider login locations stay at
+their usual locations. Global MCP connections are not imported by default.
+
+To explicitly reference your original Kiro global MCP settings, add
+`--reuse-global-mcp-settings` when planning/installing. The original explicit
+`KIRO_HOME`, or your original `HOME/.kiro`, is recorded as a read source only;
+generated agent mirrors still stay in the new private home. The choice is saved
+in `installation.json` and the generated launchers. Original registry/auth files are not directly copied. Selected server settings
+may be materialized into private generated agent specifications; those mirrors
+are protected from runtime file reads by OS and policy masks. No MCP launch is
+automatically approved. Existing server credentials
+or approvals may still need your normal explicit setup in the new instance.
+
+`--home /your/separate/crew-home` can select
 another explicit home, with a private backup of only setup-owned agent fields.
 Avoid pointing it at an active home: existing sessions may retain their model,
 and setup never stops or restarts a service for you.

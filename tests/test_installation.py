@@ -5,12 +5,24 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import zipfile
+import tempfile
 
 import pytest
 
 from kiro_unified import installer
 from kiro_unified.installer_host import change_fields, restore_fields
 from kiro_unified.private_storage import private_directory, read_private, write_private, create_private
+
+
+@pytest.fixture
+def tmp_path(tmp_path):
+    # Unix sockets are real bounded paths; use short isolated fixture homes.
+    if os.name == 'nt':
+        yield tmp_path
+        return
+    base = Path(os.environ.get('CREW_UNIFIED_TEST_TMPDIR', '/tmp'))
+    with tempfile.TemporaryDirectory(prefix='cui-', dir=base) as directory:
+        yield Path(directory).resolve()
 
 
 def test_plan_is_read_only_and_names_exact_pin(tmp_path):
@@ -245,7 +257,7 @@ def test_wsl_bootstrap_uses_fixed_argv_and_scrubbed_environment(tmp_path, monkey
     monkeypatch.setattr(installer.subprocess, 'run', run)
     result = installer.wsl_setup(distro='Ubuntu', linux_root='/home/user/crew', model='codex-login/auto',
                                  build_codex=True, install_requested=True)
-    assert result['installed'] and calls[0][-1] == '1'
+    assert result['installed'] and calls[0][-2:] == ['1', '0']
     assert result['bootstrap_input'] == 'packaged-wheel'
     assert not list(tmp_path.glob('crew-unified-wsl-*'))
 
@@ -308,3 +320,137 @@ def test_host_helper_uses_isolated_python_and_protected_cwd(tmp_path, monkeypatc
     monkeypatch.setattr(installer.subprocess, 'run', run)
     assert installer._json_call(python, 'preflight', {'home': str(tmp_path / 'home')}, env={})['ok']
     assert len(seen) == 1
+
+
+def test_new_runtime_kiro_settings_are_private_without_changing_parent_environment(tmp_path, monkeypatch):
+    global_kiro = tmp_path / 'existing-kiro'; global_kiro.mkdir()
+    (global_kiro / 'agents').mkdir(); (global_kiro / 'agents/owner.json').write_text('owner-agent')
+    monkeypatch.setenv('KIRO_HOME', str(global_kiro))
+    monkeypatch.setenv('KIRO_UNIFIED_GLOBAL_KIRO_HOME', '/injected/source')
+    root, home = tmp_path / 'new-root', tmp_path / 'new-home'
+    env = installer.setup_environment(root, home)
+    assert env['KIRO_HOME'] == str(home / 'kiro')
+    assert 'KIRO_UNIFIED_GLOBAL_KIRO_HOME' not in env
+    assert os.environ['KIRO_HOME'] == str(global_kiro)
+    assert (global_kiro / 'agents/owner.json').read_text() == 'owner-agent'
+    assert not home.exists()
+
+
+def test_global_mcp_reuse_is_explicit_read_reference_with_private_agent_mirror(tmp_path, monkeypatch):
+    global_kiro = tmp_path / 'existing-kiro'; (global_kiro / 'settings').mkdir(parents=True)
+    original = b'{"mcpServers":{"owner-server":{"command":"owner-command"}}}\n'
+    (global_kiro / 'settings/mcp.json').write_bytes(original)
+    monkeypatch.setenv('KIRO_HOME', str(global_kiro))
+    root, home = tmp_path / 'new-root', tmp_path / 'new-home'
+    default = installer.installation_plan(root, home=home, model='openai-api/example')
+    assert default['global_kiro_home'] is None and default['reuse_global_mcp_settings'] is False
+    chosen = installer.installation_plan(root, home=home, model='openai-api/example', reuse_global_mcp_settings=True)
+    assert chosen['global_kiro_home'] == str(global_kiro.resolve()) and chosen['reuse_global_mcp_settings'] is True
+    env = installer.setup_environment(root, home, global_kiro_home=chosen['global_kiro_home'])
+    assert env['KIRO_HOME'] == str(home / 'kiro')
+    assert env['KIRO_UNIFIED_GLOBAL_KIRO_HOME'] == str(global_kiro.resolve())
+    private_directory(root / 'bin')
+    scripts = installer._launch_scripts(root, home, codex_bin=None, global_kiro_home=chosen['global_kiro_home'])
+    assert all('export KIRO_HOME=' in p.read_text() and 'export KIRO_UNIFIED_GLOBAL_KIRO_HOME=' in p.read_text() for p in scripts)
+    assert (global_kiro / 'settings/mcp.json').read_bytes() == original
+    assert os.environ['KIRO_HOME'] == str(global_kiro)
+    assert not (home / 'kiro/settings/mcp.json').exists()
+
+
+def test_managed_broker_defaults_are_leaf_owned_and_sharing_stays_off():
+    from kiro_unified.installer_host import change_broker_fields, restore_broker_fields, MANAGED_STUBS
+    config, before, applied, present = change_broker_fields({'agent': {'model': 'test'}})
+    assert config['mcp_gateway'] == {'stub_servers': list(MANAGED_STUBS), 'enabled': False}
+    config['mcp_gateway']['apps_enabled'] = False
+    config['mcp_gateway']['custom_timeout'] = 123
+    restored, fields, preserved = restore_broker_fields(config, before, applied, present)
+    assert restored['mcp_gateway'] == {'apps_enabled': False, 'custom_timeout': 123}
+    assert set(fields) == {'mcp_gateway.stub_servers', 'mcp_gateway.enabled'} and not preserved
+
+
+def test_broker_rollback_keeps_user_changed_roster_and_sharing():
+    from kiro_unified.installer_host import change_broker_fields, restore_broker_fields
+    config, before, applied, present = change_broker_fields({})
+    config['mcp_gateway']['stub_servers'].append('owner-added-server')
+    config['mcp_gateway']['enabled'] = True
+    restored, fields, preserved = restore_broker_fields(config, before, applied, present)
+    assert restored['mcp_gateway']['enabled'] is True
+    assert 'owner-added-server' in restored['mcp_gateway']['stub_servers']
+    assert not fields and set(preserved) == {'mcp_gateway.stub_servers', 'mcp_gateway.enabled'}
+
+
+def test_existing_broker_choices_and_legacy_roster_remain_effective():
+    from kiro_unified.installer_host import change_broker_fields, restore_broker_fields
+    original = {'mcp_gateway': {'enabled': True, 'poolable_servers': ['owner-legacy'],
+                               'stub_overrides': {'owner-disabled': False}, 'apps_enabled': False}}
+    config, before, applied, present = change_broker_fields(copy.deepcopy(original))
+    assert 'owner-legacy' in config['mcp_gateway']['stub_servers']
+    assert config['mcp_gateway']['enabled'] is True and 'enabled' not in applied
+    restored, _, _ = restore_broker_fields(config, before, applied, present)
+    assert restored == original
+
+
+@pytest.mark.parametrize('server', ['kirocrew-core', 'kirocrew-cron', 'kirocrew-guide', 'kirocrew-mate'])
+def test_managed_broker_explicit_opt_out_is_not_overwritten(server):
+    from kiro_unified.installer_host import change_broker_fields, ManagedBrokerOptOut
+    config = {'mcp_gateway': {'stub_servers': [], 'stub_overrides': {server: False}, 'enabled': False}}
+    before = copy.deepcopy(config)
+    with pytest.raises(ManagedBrokerOptOut):
+        change_broker_fields(config)
+    assert config == before
+
+
+def test_empty_new_broker_section_removed_only_when_setup_created_it():
+    from kiro_unified.installer_host import change_broker_fields, restore_broker_fields
+    config, before, applied, present = change_broker_fields({})
+    restored, _, _ = restore_broker_fields(config, before, applied, present)
+    assert restored == {}
+    config, before, applied, present = change_broker_fields({'mcp_gateway': {}})
+    restored, _, _ = restore_broker_fields(config, before, applied, present)
+    assert restored == {'mcp_gateway': {}}
+
+
+def test_local_overlay_managed_broker_opt_out_is_preserved(tmp_path):
+    from kiro_unified.installer_host import _safe_config, ManagedBrokerOptOut
+    overlay = tmp_path / 'config.local.json'
+    original = b'{"mcp_gateway":{"stub_overrides":{"kirocrew-core":false,"user-mcp":true}}}'
+    overlay.write_bytes(original)
+    with pytest.raises(ManagedBrokerOptOut):
+        _safe_config(tmp_path)
+    assert overlay.read_bytes() == original
+    assert not (tmp_path / 'config.json').exists()
+
+
+def test_unrelated_local_broker_override_remains_allowed(tmp_path):
+    from kiro_unified.installer_host import _safe_config
+    overlay = tmp_path / 'config.local.json'
+    original = b'{"mcp_gateway":{"stub_overrides":{"user-mcp":false}}}'
+    overlay.write_bytes(original)
+    _safe_config(tmp_path)
+    assert overlay.read_bytes() == original
+
+
+def test_broker_socket_path_uses_utf8_byte_limit(monkeypatch):
+    monkeypatch.setattr(installer.sys, 'platform', 'darwin')
+    if os.name == 'nt':
+        pytest.skip('Unix broker is executed in WSL on Windows')
+    assert installer.broker_socket_path(Path('/short')) == Path('/short/m.sock')
+    with pytest.raises(installer.InstallError, match='shorter absolute --home'):
+        installer.broker_socket_path(Path('/' + '가' * 40))
+
+
+def test_socket_leaf_rollback_preserves_owner_edits():
+    from kiro_unified.installer_host import change_broker_fields, restore_broker_fields
+    config, before, applied, present = change_broker_fields({}, socket_path='/private/new/m.sock')
+    assert config['mcp_gateway']['socket_path'] == '/private/new/m.sock'
+    config['mcp_gateway']['socket_path'] = '/owner/new.sock'
+    restored, _, kept = restore_broker_fields(config, before, applied, present)
+    assert restored['mcp_gateway']['socket_path'] == '/owner/new.sock'
+    assert 'mcp_gateway.socket_path' in kept
+
+
+def test_existing_socket_path_is_not_overwritten():
+    from kiro_unified.installer_host import change_broker_fields
+    config, before, applied, _ = change_broker_fields({'mcp_gateway': {'socket_path': '/owner/existing.sock'}}, socket_path='/private/new/m.sock')
+    assert config['mcp_gateway']['socket_path'] == '/owner/existing.sock'
+    assert 'socket_path' not in before and 'socket_path' not in applied

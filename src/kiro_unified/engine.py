@@ -18,6 +18,7 @@ from jsonschema import Draft202012Validator
 
 from .processes import spawn, terminate_tree, shell_argv
 from .mcp import McpClient
+from .rpc import RpcError
 from .policy import AgentSpec, Policy, PolicyError
 from .messages import canonical_messages
 from .providers import Action, Provider
@@ -41,6 +42,14 @@ NATIVE = {
     'code': ('read', 'Search source code text in the workspace.', schema({'query': STRING, 'path': STRING}, ['query'])),
     'web_fetch': ('fetch', 'Fetch a URL subject to Kiro URL restrictions.', schema({'url': STRING}, ['url'])),
 }
+
+
+class McpStartupError(RpcError):
+    """Product-owned MCP startup message; never forwards remote error bodies."""
+    def __init__(self, server: str, phase: str):
+        safe_name = server if isinstance(server, str) and re.fullmatch(r'[A-Za-z0-9_.:@-]{1,100}', server) and not server.lower().startswith(('sk-', 'bearer')) else 'configured server'
+        self.server, self.phase = safe_name, phase
+        super().__init__('MCP ' + safe_name + ': ' + phase + ' failed. Check server installation, launch approval and sandbox permissions.')
 
 
 @dataclass
@@ -103,8 +112,21 @@ class Engine:
                     continue
                 client = McpClient(entry, self.cwd)
                 self.clients.append(client)
-                await client.start()
-                for remote in await client.tools():
+                try:
+                    await client.start()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    raise McpStartupError(server_name, 'initialization') from None
+                try:
+                    catalog = await client.tools()
+                    if not isinstance(catalog, list) or len(catalog) > 4096 or any(not isinstance(item, dict) or not isinstance(item.get('name'), str) for item in catalog):
+                        raise ValueError('Invalid catalog')
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    raise McpStartupError(server_name, 'tool discovery') from None
+                for remote in catalog:
                     policy_name = '@' + server_name + '/' + remote['name']
                     annotations = remote.get('annotations') or {}
                     read_only = annotations.get('readOnlyHint') is True

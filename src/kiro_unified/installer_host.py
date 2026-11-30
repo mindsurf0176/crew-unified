@@ -7,11 +7,18 @@ from pathlib import Path
 import sys
 import uuid
 from datetime import datetime, timezone
+from copy import deepcopy
 
 from .private_storage import private_directory, create_private, read_private
 
 FIELDS = ('acp_backend', 'model', 'unified_models', 'sandbox', 'sandbox_readonly_paths')
 MAX_CONFIG = 2_000_000
+MANAGED_STUBS = ('kirocrew-core', 'kirocrew-cron', 'kirocrew-guide', 'kirocrew-mate')
+BROKER_FIELDS = ('stub_servers', 'enabled', 'socket_path')
+
+
+class ManagedBrokerOptOut(ValueError):
+    pass
 
 
 def _safe_config(home: Path) -> None:
@@ -23,8 +30,16 @@ def _safe_config(home: Path) -> None:
         if overlay.is_symlink() or overlay.stat().st_size > MAX_CONFIG:
             raise ValueError('Unsafe local overlay.')
         value = json.loads(overlay.read_bytes())
-        if not isinstance(value, dict) or not isinstance(value.get('agent', {}), dict) or set(value.get('agent', {})) & set(FIELDS):
+        if (not isinstance(value, dict) or not isinstance(value.get('agent', {}), dict)
+                or not isinstance(value.get('mcp_gateway', {}), dict)
+                or set(value.get('agent', {})) & set(FIELDS)
+                or set(value.get('mcp_gateway', {})) & set(BROKER_FIELDS)):
             raise ValueError('Local overlay overrides setup-owned fields.')
+        overrides = value.get('mcp_gateway', {}).get('stub_overrides', {})
+        if not isinstance(overrides, dict) or any(not isinstance(v, bool) for v in overrides.values()):
+            raise ValueError('Invalid local MCP broker overrides.')
+        if any(overrides.get(name) is False for name in MANAGED_STUBS):
+            raise ManagedBrokerOptOut('Existing managed MCP routing opt-out is preserved.')
 
 
 def change_fields(config: dict, changes: dict) -> tuple[dict, dict]:
@@ -56,6 +71,63 @@ def restore_fields(config: dict, before: dict, applied: dict) -> tuple[dict, lis
         restored.append(name)
     return config, restored, preserved
 
+
+
+
+def change_broker_fields(config: dict, *, socket_path: str | None = None) -> tuple[dict, dict, dict, bool]:
+    """Add managed host routes; own only changed leaf fields, never the section."""
+    present = 'mcp_gateway' in config
+    gateway = config.setdefault('mcp_gateway', {})
+    if not isinstance(gateway, dict):
+        raise ValueError('Invalid MCP gateway config.')
+    legacy = gateway.get('poolable_servers', []) if gateway.get('enabled') is True else []
+    roster = gateway.get('stub_servers', legacy)
+    overrides = gateway.get('stub_overrides', {})
+    if (not isinstance(roster, list) or len(roster) > 200 or any(not isinstance(v, str) for v in roster)
+            or not isinstance(overrides, dict) or any(not isinstance(v, bool) for v in overrides.values())
+            or 'enabled' in gateway and not isinstance(gateway['enabled'], bool)):
+        raise ValueError('Invalid MCP broker fields.')
+    if any(overrides.get(name) is False for name in MANAGED_STUBS):
+        raise ManagedBrokerOptOut('Existing managed MCP routing opt-out is preserved.')
+    desired = list(dict.fromkeys([*roster, *MANAGED_STUBS]))
+    changes = {}
+    if desired != roster or 'stub_servers' not in gateway:
+        changes['stub_servers'] = desired
+    # Routing does not imply pooling. Never enable sharing automatically and
+    # preserve an existing operator's explicit pooling setting.
+    if 'enabled' not in gateway:
+        changes['enabled'] = False
+    if socket_path is not None and not gateway.get('socket_path'):
+        changes['socket_path'] = socket_path
+    before = {name: {'present': name in gateway, 'value': gateway.get(name)} for name in changes}
+    gateway.update(deepcopy(changes))
+    return config, before, changes, present
+
+
+def restore_broker_fields(config: dict, before: dict, applied: dict, section_present: bool) -> tuple[dict, list[str], list[str]]:
+    if not applied:
+        return config, [], []
+    gateway = config.get('mcp_gateway')
+    if gateway is None:
+        return config, [], ['mcp_gateway.' + name for name in applied]
+    if not isinstance(gateway, dict):
+        raise ValueError('Invalid MCP gateway config.')
+    restored, preserved = [], []
+    for name, expected in applied.items():
+        if name not in BROKER_FIELDS:
+            raise ValueError('Invalid broker rollback field.')
+        full_name = 'mcp_gateway.' + name
+        if name not in gateway or gateway[name] != expected:
+            preserved.append(full_name); continue
+        previous = before[name]
+        if previous['present']:
+            gateway[name] = previous['value']
+        else:
+            gateway.pop(name, None)
+        restored.append(full_name)
+    if not section_present and not gateway:
+        config.pop('mcp_gateway', None)
+    return config, restored, preserved
 
 
 def _seed_initial_profile(home: Path, model: str) -> bool:
@@ -90,6 +162,8 @@ def configure(home: Path, root: Path, model: str, codex_bin: str | None, *, reco
     import re
     if target.parent != directory or not re.fullmatch(r'rollback-[a-f0-9]{32}\.json', target.name):
         raise ValueError('Invalid configuration transaction journal.')
+    from .installer import broker_socket_path
+    socket_path = broker_socket_path(home)
     record = {}
     required = [str(root), *[str(path) for path in UnifiedHarness._runtime_paths()]]
 
@@ -108,8 +182,10 @@ def configure(home: Path, root: Path, model: str, codex_bin: str | None, *, reco
         changes = {'acp_backend': 'unified', 'model': model,
                    'unified_models': list(dict.fromkeys([*models, model])),
                    'sandbox': current.get('sandbox', 'strict'), 'sandbox_readonly_paths': paths}
-        result, before = change_fields(config, changes)
-        record.update(schema=1, home=str(home), root=str(root), before=before, applied=changes)
+        result, broker_before, broker_applied, broker_present = change_broker_fields(config, socket_path=str(socket_path))
+        result, before = change_fields(result, changes)
+        record.update(schema=2, home=str(home), root=str(root), before=before, applied=changes,
+                      broker_before=broker_before, broker_applied=broker_applied, broker_section_present=broker_present)
         create_private(target, json.dumps(record).encode('utf-8'), max_bytes=MAX_CONFIG)
         if os.name != 'nt':
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -149,7 +225,9 @@ def rollback(home: Path, record_path: Path) -> dict:
     def mutate(config):
         _safe_config(home)
         result, restored_fields, preserved_fields = restore_fields(config, record['before'], record['applied'])
-        restored.extend(restored_fields); preserved.extend(preserved_fields)
+        result, broker_restored, broker_preserved = restore_broker_fields(result, record.get('broker_before', {}),
+                record.get('broker_applied', {}), record.get('broker_section_present', True))
+        restored.extend([*restored_fields, *broker_restored]); preserved.extend([*preserved_fields, *broker_preserved])
         return result
     update_config_locked(home / 'config.json', mutate=mutate, fsync=True)
     return {'ok': True, 'restored_fields': restored, 'preserved_changed_fields': preserved}
@@ -186,8 +264,11 @@ def main(argv=None) -> int:
             raise ValueError
         print(json.dumps(response))
         return 0
-    except Exception:
-        print(json.dumps({'ok': False}))
+    except Exception as error:
+        response = {'ok': False}
+        if isinstance(error, ManagedBrokerOptOut):
+            response['code'] = 'managed_mcp_opt_out'
+        print(json.dumps(response))
         return 1
 
 

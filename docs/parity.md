@@ -4,6 +4,17 @@ The common runtime retains tool selection, approvals, hooks, read-only ceilings
 and session state across model changes. Transport support does not prove account
 entitlement or native KAS feature parity.
 
+Managed MCP servers run through Crew's host broker, outside the common runtime's
+credential mask. Setup configures their Routed Servers entries without enabling
+backend sharing or granting tools. The agent allowlist and identity-bound server
+checks still apply. A directly launched Core/cron entry is refused during host
+projection with an actionable routing error: its tool listing initializes the
+host audit trust store, which is intentionally inaccessible inside the runtime.
+Global MCP settings and their generated agent copies are unavailable to model
+tools and hooks. The OS mask and common path policy cover the original registry,
+private `agents` and `mates/agents` directories, and resolved spec links. The host
+reads and projects definitions before entering this boundary.
+
 ## Image input
 
 ACP `session/prompt` accepts inline `image` blocks with `mimeType` and base64
