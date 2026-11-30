@@ -119,6 +119,7 @@ async def spawn(*argv: str, **kwargs) -> asyncio.subprocess.Process:
         finally:
             kernel.CloseHandle(handle)
         process._crew_job = job
+        process._crew_event = event
         if not kernel.SetEvent(event):
             raise OSError('Cannot release isolated Windows child process.')
         return process
@@ -126,16 +127,22 @@ async def spawn(*argv: str, **kwargs) -> asyncio.subprocess.Process:
         kernel.TerminateJobObject(job, 1)
         kernel.CloseHandle(job)
         if process:
+            process._crew_job = None
             if process.returncode is None:
                 process.kill()
             await process.wait()
         raise
     finally:
-        kernel.CloseHandle(event)
+        if process is None or getattr(process, "_crew_job", None) != job:
+            kernel.CloseHandle(event)
 
 
 async def terminate_tree(process: asyncio.subprocess.Process, *, graceful: bool = False) -> None:
     if os.name == 'nt':
+        event = getattr(process, '_crew_event', None)
+        if event:
+            _kernel().CloseHandle(event)
+            process._crew_event = None
         job = getattr(process, '_crew_job', None)
         if job:
             kernel = _kernel()

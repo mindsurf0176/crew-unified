@@ -124,7 +124,7 @@ def make_directory(path: Path) -> None:
 
 
 def verify_directory(path: Path) -> None:
-    handle = _CreateFile(str(path), 0x20000, 1, None, 3, 0x02200000, None)
+    handle = _CreateFile(str(path), 0x80020000, 1, None, 3, 0x02200000, None)
     if handle == HANDLE(-1).value:
         _error(path)
     try:
@@ -161,7 +161,10 @@ def lock_parents(path: Path):
     handles = []
     try:
         for parent in reversed(path.absolute().parents):
-            handle = _CreateFile(str(parent), 0x20080, 3, None, 3, 0x02200000, None)
+            # Metadata-only access does not participate in Windows sharing checks.
+            # GENERIC_READ includes FILE_LIST_DIRECTORY and makes no-SHARE_DELETE
+            # effective against rename/junction replacement.
+            handle = _CreateFile(str(parent), 0x80020000, 3, None, 3, 0x02200000, None)
             if handle == HANDLE(-1).value:
                 if ctypes.get_last_error() in (2, 3):
                     break

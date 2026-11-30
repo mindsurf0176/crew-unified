@@ -39,7 +39,7 @@ def open_no_reparse(path: Path, flags: int, mode: int = 0o600) -> int:
         # Locking every ancestor against rename/removal closes junction swaps
         # between policy resolution and the eventual leaf open.
         for parent in reversed(path.parents):
-            handles.append(checked_open(parent, 0x80, 3, 0x02000000))  # READ_ATTRIBUTES, OPEN_EXISTING, BACKUP_SEMANTICS
+            handles.append(checked_open(parent, 0x80000000, 3, 0x02000000))  # READ_ATTRIBUTES, OPEN_EXISTING, BACKUP_SEMANTICS
         write = bool(flags & (os.O_WRONLY | os.O_RDWR))
         access = 0x80000000 | (0x40000000 if write else 0)
         disposition = 4 if flags & os.O_CREAT else 3  # OPEN_ALWAYS, OPEN_EXISTING

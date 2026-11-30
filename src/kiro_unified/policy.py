@@ -306,7 +306,7 @@ class Policy:
         if arguments is not None:
             if path:
                 lexical = self._path(arguments.get("path", "."))
-                resources = [str(lexical), str(lexical.resolve())]
+                resources = [lexical.as_posix(), lexical.resolve().as_posix()]
             elif capability == "shell":
                 command = arguments.get("command", "")
                 if isinstance(command, str):
@@ -337,7 +337,7 @@ class Policy:
                 def scoped(pattern, candidate):
                     if pattern in {"*", "**"}:
                         return True
-                    return _permission_glob(str(self._path(pattern)) if path else pattern, candidate, path=path)
+                    return _permission_glob(self._path(pattern).as_posix() if path else pattern, candidate, path=path)
                 covered = any((not matches or any(scoped(p, candidate) for p in matches)) and not any(scoped(p, candidate) for p in excludes) for candidate in resources)
             if covered:
                 effects.add(rule["effect"])
@@ -417,11 +417,14 @@ class Policy:
             path = self.home / value[2:] if value != "~" else self.home
         else:
             path = Path(value)
-        return Path(os.path.abspath(path if path.is_absolute() else self.cwd / path))
+        absolute = Path(os.path.abspath(path if path.is_absolute() else self.cwd / path))
+        if os.name == 'nt' and (absolute.drive.startswith('\\\\') or ':' in str(absolute)[2:]):
+            raise PolicyError("Windows agent paths must use a local drive without device paths or alternate data streams")
+        return absolute
 
     def _path_matches(self, pattern: str, target: Path, *, denial: bool = False) -> bool:
-        rooted = str(self._path(pattern))
-        name = str(target)
+        rooted = self._path(pattern).as_posix()
+        name = target.as_posix()
         if denial:
             # Conservative on case-sensitive volumes, essential on the default
             # case-insensitive macOS filesystem where a spelling is not identity.
@@ -434,15 +437,15 @@ class Policy:
         candidates = (path, path.resolve())
         protected = [self.home / x for x in (".aws", ".ssh", ".gnupg", ".midway", ".netrc", ".codex/auth.json", ".claude/.credentials.json", ".claude.json", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/mcp-oauth-tokens.json", ".kiro/crew/.env", ".kiro/crew/.local_secret", ".kiro/crew/token_signing.key", ".kiro/crew/.vault", ".kiro/crew/notion-oauth", ".kiro/crew/auth-store-staging")]
         for candidate in candidates:
-            name = str(candidate).casefold()
-            if any(name == str(base).casefold() or name.startswith(str(base).casefold().rstrip("/") + "/") for base in protected):
+            name = candidate.as_posix().casefold()
+            if any(name == base.as_posix().casefold() or name.startswith(base.as_posix().casefold().rstrip("/") + "/") for base in protected):
                 return True
             basename = candidate.name.casefold()
             if basename in {".env", ".env.local", ".credentials", "credentials.json", "oauth_creds.json"}:
                 return True
             if basename.startswith(".env.") and basename not in {".env.example", ".env.sample", ".env.template"}:
                 return True
-            if str(candidate.parent).casefold() == str(self.home / ".kiro/crew").casefold() and basename.startswith("session_token_"):
+            if (candidate.parent.as_posix().casefold() == (self.home / ".kiro/crew").as_posix().casefold()) and basename.startswith("session_token_"):
                 return True
         return False
 
@@ -466,7 +469,7 @@ class Policy:
                 immutable.append(Path(os.environ["KIRO_UNIFIED_CREW_PACKAGE"]).resolve())
             if os.environ.get("KIRO_UNIFIED_STATE_DIR"):
                 immutable.append(Path(os.environ["KIRO_UNIFIED_STATE_DIR"]).resolve())
-            if any(str(path).casefold() == str(root).casefold() or str(path).casefold().startswith(str(root).casefold().rstrip("/") + "/") for root in immutable for path in (lexical, lexical.resolve())):
+            if any(path.as_posix().casefold() == root.as_posix().casefold() or path.as_posix().casefold().startswith(root.as_posix().casefold().rstrip("/") + "/") for root in immutable for path in (lexical, lexical.resolve())):
                 raise PolicyError("Agent tools cannot modify the runtime or Crew state")
         settings = self.settings.get(tool, {})
         candidates = (lexical, lexical.resolve())
