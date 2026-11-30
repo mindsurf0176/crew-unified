@@ -667,9 +667,13 @@ class Policy:
             assert process.stdin and process.stdout and process.stderr
             readers = [asyncio.create_task(read_bounded(process.stdout)), asyncio.create_task(read_bounded(process.stderr))]
             try:
-                process.stdin.write(payload)
-                await process.stdin.drain()
-                process.stdin.close()
+                try:
+                    process.stdin.write(payload)
+                    await process.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # Hooks may intentionally exit without consuming stdin.
+                finally:
+                    process.stdin.close()
                 stdout, stderr, _ = await asyncio.wait_for(asyncio.gather(*readers, process.wait()), entry["timeout_ms"] / 1000)
             except (TimeoutError, asyncio.CancelledError, PolicyError) as error:
                 await terminate_tree(process)

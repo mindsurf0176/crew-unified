@@ -45,7 +45,7 @@ no-delete-sharing ancestor handles, Job Object cleanup, npm shim arguments and
 credential alternate-stream refusal. A subprocess test follows the installed
 CLI startup file through owner bootstrap into the authenticated state API.
 
-The local macOS suite passes 267 tests with nine Windows-specific cases excluded.
+The local macOS suite passes 269 tests with nine Windows-specific cases excluded.
 The exact pinned Crew v0.13.1 patch was checked and applied in a fresh isolated
 checkout. Wheel/sdist and public-source/artifact validation passed. Native Windows
 CI passes 270 tests with five POSIX-specific cases excluded; its wheel/sdist and

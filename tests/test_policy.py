@@ -409,3 +409,23 @@ def test_windows_credential_streams_cannot_bypass_resource_policy(tmp_path, suff
         p.check('fs_read', {'path': str(path)})
     with pytest.raises(PolicyError, match='alternate data streams'):
         Policy(spec(home_path=str(home), resources=['file://' + str(path)]), str(tmp_path)).resources_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('exit_code', [0, 2])
+async def test_hook_exit_status_is_checked_after_early_stdin_close(tmp_path, fake_sandbox, monkeypatch, exit_code):
+    import kiro_unified.policy as policy_module
+    real_spawn = policy_module.spawn
+    async def spawn_with_closed_input(*args, **kwargs):
+        process = await real_spawn(*args, **kwargs)
+        async def closed_drain():
+            raise ConnectionResetError('Synthetic early stdin close')
+        monkeypatch.setattr(process.stdin, 'drain', closed_drain)
+        return process
+    monkeypatch.setattr(policy_module, 'spawn', spawn_with_closed_input)
+    p = Policy(spec(hooks={'preToolUse': [{'command': 'exit ' + str(exit_code)}]}), str(tmp_path))
+    if exit_code:
+        with pytest.raises(PolicyError, match='exited 2'):
+            await p.run_hook('preToolUse', 'fs_read', {})
+    else:
+        await p.run_hook('preToolUse', 'fs_read', {})
