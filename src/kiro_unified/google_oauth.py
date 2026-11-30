@@ -226,8 +226,6 @@ class GoogleOAuthManager:
                 create_private(self.lock_path, b'0')
             except FileExistsError:
                 pass
-            if read_private(self.lock_path, max_bytes=1) != b'0':
-                raise ValueError
             if os.name == 'nt':
                 from ._windows_private import lock_parents, open_private
                 with lock_parents(self.lock_path):
@@ -259,6 +257,12 @@ class GoogleOAuthManager:
                     if time.monotonic() >= deadline:
                         raise OAuthError('timeout') from None
                     await asyncio.sleep(.05)
+            # Read through the locking handle after acquiring the byte range.
+            # A second Windows handle cannot read that byte while another
+            # manager holds it, even though both handles pass the ACL checks.
+            os.lseek(fd, 0, os.SEEK_SET)
+            if os.read(fd, 2) != b'0':
+                raise OAuthError('unsafe_storage')
             yield
         finally:
             if acquired:

@@ -498,3 +498,12 @@ async def test_logout_invalidates_snapshot_without_any_refresh(manager):
         await manager.validate_snapshot(old['binding'])
     with pytest.raises(OAuthError):
         await manager.set_project('old-project', binding=old['binding'])
+
+
+async def test_corrupt_lock_sentinel_refused_after_lock_acquisition(manager):
+    from kiro_unified.private_storage import create_private, private_directory
+    private_directory(manager.directory)
+    create_private(manager.lock_path, b'broken')
+    with pytest.raises(OAuthError) as caught:
+        await manager.access_token()
+    assert caught.value.code == 'unsafe_storage'
