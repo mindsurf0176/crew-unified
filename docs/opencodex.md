@@ -1,14 +1,33 @@
-# OpenCodex connection layer
+# Optional OpenCodex connection
 
-Crew Unified uses OpenCodex for provider sign-in, model catalogs and inference.
+The dashboard offers **Direct connection** and **Existing OpenCodex** as equal
+choices. Direct CLI/API connections do not require OpenCodex. This guide covers
+the optional OpenCodex path for provider sign-in, model catalogs and inference.
 The Crew executor retains tool selection, permissions, approvals, hooks, sessions
 and Conductor integration. The proxy receives function schemas and returns a
 validated decision. It is never given Crew's tool executor or approval callback.
 
-## Prepare and run
+## Reuse an existing OpenCodex proxy
 
-Install OpenCodex separately using its official instructions. No OpenCodex source
-or executable is bundled here. Then run:
+An independently managed loopback proxy can be configured with:
+
+```sh
+cru opencodex configure --base-url http://127.0.0.1:PORT/v1 --api-key-stdin
+```
+
+Run or keep the existing proxy under its original OpenCodex profile; its provider logins stay there. No account export, token copy or new sign-in is needed. `cru login` opens the currently configured proxy, including an existing proxy chosen after a fresh profile was prepared. The owned `start`/`stop` commands refuse a mismatched profile instead of controlling an unrelated proxy.
+
+Supply only that local proxy's key over stdin. Existing connection/profile files
+are preserved; deliberate replacement needs `--replace`. Existing proxy routing
+and account behavior remain that operator's responsibility.
+
+
+## Optional fresh profile
+
+Use this only if you want a new, separate OpenCodex profile. Existing proxy users
+can keep their current account setup using the section above. Install OpenCodex
+separately using its official instructions; no source or executable is bundled here.
+Then run:
 
 ```sh
 cru opencodex prepare --port 10110
@@ -60,19 +79,7 @@ Only one function decision is accepted. Hosted tools and multiple decisions are
 rejected before Crew executes anything. Unknown/all-zero usage remains unknown.
 Reasoning overrides require matching model capability metadata.
 
-## Existing proxy and explicit Google diagnostic path
-
-An independently managed loopback proxy can be configured with:
-
-```sh
-cru opencodex configure --base-url http://127.0.0.1:PORT/v1 --api-key-stdin
-```
-
-Run or keep the existing proxy under its original OpenCodex profile; its provider logins stay there. No account export, token copy or new sign-in is needed. `cru login` opens the currently configured proxy, including an existing proxy chosen after a fresh profile was prepared. The owned `start`/`stop` commands refuse a mismatched profile instead of controlling an unrelated proxy.
-
-Supply only that local proxy's key over stdin. Existing connection/profile files
-are preserved; deliberate replacement needs `--replace`. Existing proxy routing
-and account behavior remain that operator's responsibility.
+## Separate experimental Google diagnostic path
 
 The earlier direct Google transport is still available only through explicit
 `cru antigravity login/status/models` and `antigravity-oauth/<model>` selection.

@@ -115,7 +115,7 @@
       `<section class="panel owner-gate"><span class="empty-icon">${icon('shield')}</span><h2>Open from your terminal</h2><p>${esc(message)}</p><pre><code>crew-unified dashboard</code></pre><p>The command opens an owner-only startup page on this machine. Open that page to authorize this browser, then your connections will appear.</p><button class="button" data-action="reload">${icon('refresh')} Check this browser again</button></section>`;
   }
   const addButton = () => `<button class="button primary" data-action="add" aria-label="Add connection">${icon('plus')} Add connection</button>`;
-  function empty(title='Your first connection starts here', description='Use an existing CLI login or API key. Your Crew tools and Kiro settings stay in one place.') {
+  function empty(title='Your first connection starts here', description='Choose a direct connection or an existing OpenCodex proxy. Your Crew tools and Kiro settings stay in one place.') {
     return `<div class="panel empty-state"><span class="empty-icon">${icon('connections')}</span><h2>${title}</h2><p>${description}</p>${addButton()}</div>`;
   }
   function policyPath() {
@@ -172,7 +172,7 @@
     catch (failure) { if (state) content.innerHTML = heading('Activity unavailable',failure.message)+`<button class="button" data-action="activity-refresh">Try again</button>`; }
   }
   function connectionPage() {
-    return heading('Connections', 'Bring your own account. Choose CLI login or an existing API key.', addButton())+
+    return heading('Connections', 'Choose a direct connection or an existing OpenCodex proxy.', addButton())+
       `<div class="notice">${icon('shield')}<div>Saved profiles are local configuration.<p>Saving a connection does not validate authentication, spend API credits, or update Crew settings.</p></div></div>`+
       (connections().length ? connectionTable() + connectionResults() : empty());
   }
@@ -191,7 +191,7 @@
     const report = state.diagnostics;
     return heading('Diagnostics','Read-only local checks. No sign-in or paid inference runs.',`<button class="button primary run-checks" data-action="diagnose">${icon('refresh')} Run checks</button>`)+
       `<div class="notice">${icon('circle')}<div>Live auth not checked.<p>A CLI version or a saved key does not prove account access. These checks do not contact a model provider.</p></div></div>`+
-      opencodexPanel(state?.opencodex) + antigravityPanel(state?.google_oauth) + (report ? `<section class="panel diagnostic-list" aria-label="Local diagnostic results">${(report.providers || []).map((item) => `<div class="diagnostic-item"><span class="check-icon ${item.ready ? 'ok' : 'warn'}">${icon(item.ready ? 'check' : 'circle')}</span><div><strong>${esc(item.route)}</strong><p>${esc(item.note || 'No details returned.')}</p></div>${badge(item.ready ? 'Local checks passed' : 'Needs setup',item.ready ? 'mint' : 'amber')}</div>`).join('') || '<div class="empty-state compact"><h2>No provider results</h2><p>The local server returned no provider checks.</p></div>'}</section><details class="diagnostic-details"><summary>View full local report</summary><pre class="diagnostic-json">${esc(JSON.stringify(report,null,2))}</pre></details>` : `<div class="panel empty-state"><span class="empty-icon">${icon('diagnostics')}</span><h2>No checks run yet</h2><p>Check installed CLI compatibility, local key presence, and Crew registration. Your credentials are never displayed.</p><button class="button" data-action="diagnose">${icon('refresh')} Run local checks</button></div>`);
+      opencodexPanel(state?.opencodex) + '<details class="optional-diagnostics"><summary>Experimental direct Google OAuth diagnostics</summary>' + antigravityPanel(state?.google_oauth) + '</details>' + (report ? `<section class="panel diagnostic-list" aria-label="Local diagnostic results">${(report.providers || []).map((item) => `<div class="diagnostic-item"><span class="check-icon ${item.ready ? 'ok' : 'warn'}">${icon(item.ready ? 'check' : 'circle')}</span><div><strong>${esc(item.route)}</strong><p>${esc(item.note || 'No details returned.')}</p></div>${badge(item.ready ? 'Local checks passed' : 'Needs setup',item.ready ? 'mint' : 'amber')}</div>`).join('') || '<div class="empty-state compact"><h2>No provider results</h2><p>The local server returned no provider checks.</p></div>'}</section><details class="diagnostic-details"><summary>View full local report</summary><pre class="diagnostic-json">${esc(JSON.stringify(report,null,2))}</pre></details>` : `<div class="panel empty-state"><span class="empty-icon">${icon('diagnostics')}</span><h2>No checks run yet</h2><p>Check installed CLI compatibility, local key presence, and Crew registration. Your credentials are never displayed.</p><button class="button" data-action="diagnose">${icon('refresh')} Run local checks</button></div>`);
   }
   function opencodexPanel(check) {
     return `<section class="panel panel-pad antigravity-panel"><div class="panel-top"><span class="panel-label">OPENCODEX CONNECTION</span>${badge(check?.configured ? 'Configured locally' : 'Needs setup', check?.configured ? 'mint' : 'amber')}</div><h2>Connect models in OpenCodex</h2><p>Provider sign-in and model connections are managed by OpenCodex. Crew keeps tool execution, approvals, hooks and agent settings.</p><button class="button" data-action="opencodex-open">Open OpenCodex</button><button class="button" data-action="opencodex-models">Fetch model catalog</button><a class="text-link" href="https://github.com/mindsurf0176/crew-unified/blob/main/docs/opencodex.md" target="_blank" rel="noopener noreferrer">Setup guide ↗</a>${opencodexCatalog ? `<div class="catalog-result"><p>${esc(opencodexCatalog.note || 'Catalog access does not verify model inference.')}</p>${opencodexCatalog.models?.length ? `<ul>${opencodexCatalog.models.map((model) => `<li><code>${esc(model)}</code></li>`).join('')}</ul>` : '<p>No usable catalog was returned. Check the local proxy and connection setup.</p>'}</div>` : ''}</section>`;
@@ -246,23 +246,35 @@
   async function refresh() { state = await api('/api/state'); render(); if (page() === 'activity') await loadActivity(); }
   function routeFromForm() {
     const family = form.elements.provider.value;
-    if (family === 'opencodex') return 'opencodex';
+    if (form.elements.connection_kind.value === 'opencodex') return 'opencodex';
+    if (form.elements.connection_kind.value !== 'direct' || !family) return '';
     if (family === 'gemini' && form.elements.auth.value === 'oauth') return 'antigravity-oauth';
     return form.elements.auth.value === 'login' ? `${family}-login` : {codex:'openai-api',claude:'anthropic-api',gemini:'gemini-api'}[family];
   }
   function updateForm() {
-    const proxy = form.elements.provider.value === 'opencodex';
+    const kind = form.elements.connection_kind.value;
+    const proxy = kind === 'opencodex';
+    const direct = kind === 'direct';
     const google = form.elements.provider.value === 'gemini';
-    $('.auth-field').hidden = proxy;
-    if (proxy) form.elements.auth.value = 'login';
+    const ready = proxy || (direct && Boolean(form.elements.provider.value));
+    $('.provider-field').hidden = !direct;
+    $('.provider-field').disabled = !direct;
+    form.querySelectorAll('input[name="provider"]').forEach((input) => { input.required = direct; });
+    $('.auth-field').hidden = !direct || !ready;
+    $('.auth-field').disabled = !direct || !ready;
     $('#oauth-method').hidden = !google;
     if (!google && form.elements.auth.value === 'oauth') form.elements.auth.value = 'login';
-    const isOAuth = google && form.elements.auth.value === 'oauth';
-    const isAPI = form.elements.auth.value === 'api';
-    $('#login-heading').textContent = proxy ? 'Connect through OpenCodex' : isOAuth ? 'Use a separate Crew Google login' : 'Use your official CLI login';
-    $('#login-copy').textContent = proxy ? 'OpenCodex manages provider sign-in. Crew keeps your tools, approvals, hooks and agent settings.' : isOAuth ? 'Uses the public compatibility OAuth registration and a separate Crew login store. Google controls service access; no CLI account or API key is reused.' : 'Your account controls model access. Opening sign-in does not verify authentication.';
+    const isOAuth = direct && google && form.elements.auth.value === 'oauth';
+    const isAPI = direct && ready && form.elements.auth.value === 'api';
+    $('#login-heading').textContent = proxy ? 'Use your existing local OpenCodex' : isOAuth ? 'Experimental direct Google OAuth' : 'Use your official CLI login';
+    $('#login-copy').textContent = proxy ? 'Configure the proxy URL and local proxy key with cru opencodex configure. Provider logins stay in OpenCodex; no account import or new sign-in is needed. Crew keeps tools and approvals.' : isOAuth ? 'Separate Crew login using a public compatibility registration. Google can refuse service access; consumer subscription support is unverified. No CLI account or API key is reused.' : 'Your account controls model access. Opening sign-in does not verify authentication.';
     $('#api-key-field').hidden = !isAPI;
-    $('#login-guidance').hidden = isAPI;
+    $('#login-guidance').hidden = !ready || isAPI;
+    for (const id of ['model-id','connection-label']) {
+      $('#' + id).closest('.field').hidden = !ready;
+      $('#' + id).disabled = !ready;
+    }
+    $('#save-connection').disabled = !ready;
     $('#model-help').textContent = proxy ? 'Use a qualified provider/model ID from the OpenCodex catalog. Auto and routing aliases are not supported.' : isOAuth ? 'Enter an explicit Gemini ID from the direct OAuth model catalog. Auto and third-party models are not supported.' : isAPI ? 'Enter the exact model ID available to your API account. An explicit model is required.' : 'Use auto for your CLI default, or enter a model available to your account.';
     $('#model-id').placeholder = proxy ? 'e.g. openai/your-model-id' : isOAuth ? 'e.g. gemini-3.8-flash' : isAPI ? 'e.g. a model ID from your provider' : 'auto';
     if (proxy && $('#model-id').value === 'auto') $('#model-id').value = '';
@@ -282,14 +294,15 @@
     $('#dialog-title').textContent = item ? 'Edit connection' : 'Add connection';
     if (item) {
       $('#connection-id').value = item.id;
-      form.elements.provider.value = provider(item.route).family;
+      form.elements.connection_kind.value = item.route === 'opencodex' ? 'opencodex' : 'direct';
+      if (item.route !== 'opencodex') form.elements.provider.value = provider(item.route).family;
       form.elements.auth.value = item.route === 'antigravity-oauth' ? 'oauth' : item.route.endsWith('-api') ? 'api' : 'login';
       $('#model-id').value = item.model;
       $('#connection-label').value = item.label || '';
     }
     updateForm();
     dialog.showModal();
-    form.querySelector('input[name="provider"]:checked').focus();
+    (form.querySelector('input[name="connection_kind"]:checked') || form.querySelector('input[name="connection_kind"]')).focus();
   }
   function closeDialog() { dialog.close(); }
   dialog.addEventListener('close', () => { $('#api-key').value = ''; focusReturn?.focus(); });
@@ -300,7 +313,9 @@
       if (form.elements.auth.value === 'api' && $('#model-id').value === 'auto') $('#model-id').value = '';
       if (form.elements.auth.value === 'login' && !$('#model-id').value) $('#model-id').value = 'auto';
     }
-    if (['provider','auth'].includes(event.target.name)) { $('#api-key').value = ''; updateForm(); }
+    if (event.target.name === 'connection_kind') $('#model-id').value = '';
+    if (event.target.name === 'provider' && !$('#model-id').value && form.elements.auth.value === 'login') $('#model-id').value = 'auto';
+    if (['connection_kind','provider','auth'].includes(event.target.name)) { $('#api-key').value = ''; updateForm(); }
   });
   form.addEventListener('submit',async (event) => {
     event.preventDefault();
@@ -308,6 +323,7 @@
     const route = routeFromForm();
     const model = $('#model-id').value.trim();
     const error = $('#form-error');
+    if (!route) { error.textContent = 'Choose a connection method and, for direct connections, a provider.'; error.hidden = false; return; }
     if ((route.endsWith('-api') || ['antigravity-oauth','opencodex'].includes(route)) && model === 'auto') { error.textContent = 'Enter an explicit model ID for this connection.'; error.hidden = false; $('#model-id').focus(); return; }
     let payload = {route,model};
     const label = $('#connection-label').value.trim();

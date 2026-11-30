@@ -46,10 +46,27 @@ management and transport support keep the same policies; full host isolation
 remains subject to the upstream platform sandbox.
 
 
-## Recommended connection architecture
+## Connection choices
 
-Kiro Crew → Crew Unified policy executor → isolated local OpenCodex → explicit model.
-OpenCodex owns provider authentication and wire compatibility. Crew owns tools,
-hooks, approvals, agent settings and host integration. Direct transports remain
-explicit optional diagnostic routes. Existing accounts are never imported during
-profile preparation, and no fallback can be inferred from the adapter alone.
+The dashboard offers two equal first choices, with neither preselected:
+
+- **Direct connection**: choose a provider, then use an official CLI login or an
+  existing API key. OpenCodex is not required. No upstream provider is preselected.
+- **Existing OpenCodex**: configure a numeric loopback endpoint and proxy-only key,
+  then choose an explicit qualified provider/model. Keep provider sign-ins in the
+  existing proxy profile; do not import accounts or request a new login.
+
+Both paths use Kiro Crew → Crew Unified policy executor → selected model connector.
+Crew owns tools, hooks, approvals, agent settings and host integration. Direct
+connectors handle their own wire transport; OpenCodex handles that layer only when
+explicitly selected. Connection profiles and edits retain the same route IDs.
+There is no automatic switch between these choices.
+
+The optional fresh OpenCodex profile is separate from existing proxy reuse. The
+experimental direct Google OAuth route remains a separate, explicit diagnostic
+option. Service access and consumer subscription support are unverified; neither
+an OAuth login nor a catalog response certifies model access.
+
+Keep GitHub positioning around the shared Crew runtime and reversible model
+connections. Describe transport, isolated-host and live-account evidence separately;
+do not advertise OpenCodex as a prerequisite or complete KAS compatibility.

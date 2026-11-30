@@ -10,7 +10,8 @@ See [Windows setup and limits](windows.md).
 
 | Behavior | Implemented | Evidence |
 | --- | --- | --- |
-| OpenCodex inference layer | Recommended, explicit qualified model | Loopback Responses/actions, isolation and lifecycle fixture tests; live provider acceptance remains account-specific |
+| Direct CLI/API connections | First-class explicit choice | Connector-specific transport tests and live evidence below; OpenCodex is not required |
+| Existing OpenCodex inference layer | Equal optional choice, explicit qualified model | Loopback Responses/actions, isolation and lifecycle fixture tests; live provider acceptance remains account-specific |
 | Registry tool search / inline subagents | Yes | Only already-authorized tools and mounted Core; explicit backend/model pins, dual permission checks |
 | JSON/Markdown agent + declared resources | Yes | Runtime tests, isolated host fixtures |
 | Native tools + MCP policy and approvals | Yes | Runtime/host tests; maintainer live Core and local-context calls |
@@ -34,7 +35,8 @@ No connector silently routes around a missing credential or denied organization.
 ## Local connection dashboard
 
 Version0.1.0a2 adds an owner-authenticated loopback dashboard, provider connection
-profiles, CLI sign-in launch, write-only Crew Vault keys, model selection,
+profiles, equal Direct connection / Existing OpenCodex onboarding, CLI sign-in
+launch, write-only Crew Vault keys, model selection,
 read-only local diagnostics and explicit preview/apply for an existing Unified
 Crew installation. Browser flows are verified with synthetic profiles; current
 Crew detection is verified read-only. No new live-provider certification is implied.
@@ -43,3 +45,9 @@ Version 0.1.0a4 adds explicit live connection tests, private bounded request/tok
 metadata, isolated setup/rollback, optional pinned Codex build, image input and
 additional command/agent/confirmation hooks. See [parity](parity.md),
 [installation](install.md) and [Antigravity limits](antigravity.md).
+
+The connection-method selector does not change CLI shortcuts, authentication stores
+or existing route IDs. New profiles require an explicit method and, for direct
+connections, an explicit provider. Existing profile edits restore their saved
+method, provider, authentication and model. Direct Google OAuth remains an
+experimental optional diagnostic route, with no automatic fallback from either path.

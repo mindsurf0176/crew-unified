@@ -1,14 +1,15 @@
 # Crew Unified
 
-Keep Kiro Crew settings and tools while OpenCodex connects your models.
+Change model connections. Keep Kiro Crew settings and tools.
 
 Crew Unified is an independent **source alpha** for Kiro Crew. The common runtime
 owns tools, hooks, approvals and read-only behavior; model connectors return
 validated decisions. The first integration targets Kiro Crew **0.13.1** on macOS.
 Native Windows dashboard/CLI support is available; see [Windows setup and limits](docs/windows.md).
-The recommended connection layer is [OpenCodex](https://github.com/lidge-jun/opencodex).
-Crew Unified remains responsible for agent execution and policy. Direct transports
-are optional diagnostic paths. This is not an official Kiro or OpenCodex product.
+Choose **Direct connection** for an official CLI login or existing API key, or
+**Existing OpenCodex** for a local proxy you manage. Both use Crew Unified for
+agent execution and policy. OpenCodex is optional. This is not an official Kiro
+or OpenCodex product.
 
 ## Install an isolated Crew environment
 
@@ -32,8 +33,10 @@ uv run crew-unified dashboard
 ```
 
 The command opens an owner-only startup page and then your local dashboard. Add a
-local OpenCodex connection, select a qualified provider/model, preview the changes,
-and explicitly apply them to a Unified Crew installation. Test a connection with
+connection by choosing Direct connection or Existing OpenCodex; neither is
+preselected. For a direct connection, choose a provider and CLI login or API key.
+For OpenCodex, configure its local URL and proxy key, then choose a qualified
+provider/model. Preview the changes and explicitly apply them to a Unified Crew installation. Test a connection with
 one confirmed model request, inspect private request/token records and answer
 confirmation-required hooks in the dashboard. The Star on
 GitHub button opens this repository; you decide whether to star it.
@@ -66,18 +69,26 @@ a separate source checkout. The signed desktop app is not replaced. The package
 keeps the `kiro-unified` ACP executable expected by that integration; the
 `cru` is the short terminal command; `crew-unified` remains available.
 
+Start with the dashboard and choose either connection method:
+
 ```sh
-cru opencodex prepare --port 10110
-cru opencodex start  # foreground; use another terminal for the commands below
-cru login           # OpenCodex dashboard; complete provider sign-in yourself
-cru status          # local connection state; no inference
-cru models          # local proxy model catalog; no inference
 cru dashboard
 ```
 
+Direct connections use your provider's official CLI login or an existing API key;
+OpenCodex does not need to be installed. Codex requires the inference-only build
+shown below. To reuse an existing OpenCodex proxy, keep it running under its own
+profile and save its local endpoint and proxy-only key:
+
+```sh
+cru opencodex configure --base-url http://127.0.0.1:PORT/v1 --api-key-stdin
+```
+
+Provider logins remain in that OpenCodex profile; there is no account import or
+new sign-in. Optional `cru opencodex prepare/start` creates a separate fresh profile.
+`cru login/status/models` remain OpenCodex shortcuts; they do not select a
+connection method or change your saved Crew model.
 See [OpenCodex setup, account boundaries and rollback](docs/opencodex.md).
-The prepared profile uses a fresh private home, keeps ordinary Codex settings
-separate, and does not import existing provider credentials.
 
 ## Choose a connection
 
@@ -85,7 +96,7 @@ Keep **Agent Harness = Kiro Unified** and change the model connection.
 
 | Connection | Authentication | Current evidence |
 | --- | --- | --- |
-| `opencodex/<provider>/<model-id>` | Provider login managed by isolated OpenCodex | Recommended transport; bounded synthetic protocol tests, account-specific acceptance required |
+| `opencodex/<provider>/<model-id>` | Provider login managed by isolated OpenCodex | Optional proxy transport; bounded synthetic protocol tests, account-specific acceptance required |
 | `codex-login/auto` | Official Codex/ChatGPT login + patched inference-only executable | Live-tested on a maintainer installation |
 | `claude-login/auto` | Official Claude CLI login | Transport-tested; live organization restriction observed |
 | `antigravity-oauth/<gemini-model-id>` | Separate Crew Google OAuth; direct HTTP | Experimental transport; model access and consumer-plan support unverified |
@@ -128,9 +139,10 @@ support is not Google approval or consumer subscription entitlement. See [Antigr
 
 ## Reference and development
 
-OpenCodex is the product reference for short onboarding, provider/model selection,
-read-only diagnostics and reversible integration. Its proxy architecture is not
-used here; no OpenCodex code or assets are bundled.
+OpenCodex is a product reference for short onboarding, provider/model selection,
+read-only diagnostics and reversible integration. Crew Unified can connect to its
+local proxy or use direct transports. No OpenCodex source or executable is bundled;
+public OAuth compatibility metadata is attributed in NOTICE.
 [Reference notes](docs/opencodex-reference.md) · [Product plan](docs/product.md)
 
 ```sh
