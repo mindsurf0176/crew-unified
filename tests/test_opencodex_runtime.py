@@ -186,3 +186,16 @@ def test_windows_npm_runtime_shim_runs_node_directly_without_batch_parser(tmp_pa
     key = load_connection(home)['api_key']
     assert key not in repr([call for call, _ in calls])
     assert all(kwargs['env']['OPENCODEX_API_AUTH_TOKEN'] == key for _, kwargs in calls)
+
+
+def test_existing_proxy_open_uses_configured_connection_not_old_owned_port(profile,monkeypatch):
+    from kiro_unified.opencodex_config import configure_connection
+    home,*_=profile
+    configure_connection('http://127.0.0.1:18207/v1',api_key='synthetic-proxy-key',home=home,replace=True)
+    urls=[]
+    monkeypatch.setattr(runtime.webbrowser,'open',lambda url,**kw:urls.append(url) or True)
+    result=runtime.open_profile(home)
+    assert urls==['http://127.0.0.1:18207/']
+    assert result=={'opened':True,'started':False,'owned_profile':False}
+    with pytest.raises(OpenCodexConfigError):
+        runtime.load_profile(home)

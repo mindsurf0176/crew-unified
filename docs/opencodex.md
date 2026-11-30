@@ -68,6 +68,8 @@ An independently managed loopback proxy can be configured with:
 cru opencodex configure --base-url http://127.0.0.1:PORT/v1 --api-key-stdin
 ```
 
+Run or keep the existing proxy under its original OpenCodex profile; its provider logins stay there. No account export, token copy or new sign-in is needed. `cru login` opens the currently configured proxy, including an existing proxy chosen after a fresh profile was prepared. The owned `start`/`stop` commands refuse a mismatched profile instead of controlling an unrelated proxy.
+
 Supply only that local proxy's key over stdin. Existing connection/profile files
 are preserved; deliberate replacement needs `--replace`. Existing proxy routing
 and account behavior remain that operator's responsibility.

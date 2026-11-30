@@ -258,6 +258,47 @@ def test_denied_paths_cannot_be_read_through_symlink(tmp_path):
     assert not p.visible_path("shortcut/notes.txt")
 
 
+@pytest.mark.parametrize("tool", ["fs_read", "fs_write", "glob", "grep"])
+def test_existing_opencodex_profile_is_unavailable_to_file_tools(tmp_path, tool):
+    home = tmp_path / "home"
+    policy = Policy(spec(home_path=str(home)), str(tmp_path))
+    for name in (".opencodex", ".OPENCODEX/accounts/store.json", ".opencodex/config.json"):
+        with pytest.raises(PolicyError, match="Credential"):
+            policy.check(tool, {"path": str(home / name), "content": "never-written"})
+    assert not policy.visible_path(str(home / ".opencodex/accounts/store.json"))
+    policy.check("fs_read", {"path": str(tmp_path / "project/opencodex-notes.md")})
+
+
+@pytest.mark.parametrize("command", [
+    'cat ~/.opencodex/accounts/store.json',
+    'cat "$HOME/.opencodex/accounts/store.json"',
+    'cat "${HOME}"/".opencodex"/accounts/store.json',
+    'cat ~/.OPENCODEX/config.json',
+])
+def test_existing_opencodex_profile_shell_spellings_are_denied(tmp_path, command):
+    policy = Policy(spec(home_path=str(tmp_path / "home")), str(tmp_path))
+    with pytest.raises(PolicyError, match="protected credential"):
+        policy.check("execute_bash", {"command": command})
+
+
+def test_linked_opencodex_profile_and_resource_are_denied_without_reading(tmp_path):
+    home, external = tmp_path / "home", tmp_path / "external-profile"
+    home.mkdir()
+    external.mkdir()
+    (external / "account.json").write_text("SYNTHETIC-NEVER-INJECT")
+    (home / ".opencodex").symlink_to(external, target_is_directory=True)
+    (tmp_path / "shortcut").symlink_to(external, target_is_directory=True)
+    policy = Policy(spec(home_path=str(home)), str(tmp_path))
+    for target in (external / "account.json", tmp_path / "shortcut/account.json"):
+        with pytest.raises(PolicyError, match="Credential"):
+            policy.check("fs_read", {"path": str(target)})
+        with pytest.raises(PolicyError, match="protected credential"):
+            policy.check("execute_bash", {"command": "cat " + shlex.quote(str(target))})
+    resource_policy = Policy(spec(home_path=str(home), resources=["file://" + str(external / "account.json")]), str(tmp_path))
+    with pytest.raises(PolicyError, match="protected"):
+        resource_policy.resources_text()
+
+
 def test_credentials_are_never_available_and_runtime_cannot_self_modify(tmp_path):
     home = tmp_path / "home"
     p = Policy(spec(home_path=str(home)), str(tmp_path))

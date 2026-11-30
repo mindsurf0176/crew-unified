@@ -467,8 +467,11 @@ class Policy:
 
     def _sensitive(self, path: Path) -> bool:
         candidates = (path, path.resolve())
+        # Existing OpenCodex profiles contain upstream accounts, outside Crew staging.
+        opencodex = self.home / ".opencodex"
         protected = [self.home / x for x in (".aws", ".ssh", ".gnupg", ".midway", ".netrc", ".codex/auth.json", ".claude/.credentials.json", ".claude.json", ".gemini/oauth_creds.json", ".gemini/google_accounts.json", ".gemini/mcp-oauth-tokens.json", ".kiro/crew/.env", ".kiro/crew/.local_secret", ".kiro/crew/token_signing.key", ".kiro/crew/.vault", ".kiro/crew/notion-oauth", ".kiro/crew/auth-store-staging")]
         from .mcp_registry import agent_spec_masks, registry_masks
+        protected.extend((opencodex, opencodex.resolve()))
         protected.extend(registry_masks(home=self.home))
         protected.extend(agent_spec_masks(home=self.home))
         active_home = os.environ.get('KIROCREW_HOME')
@@ -526,6 +529,27 @@ class Policy:
         if not isinstance(command, str) or not command.strip() or len(command) > 4096 or "\x00" in command:
             raise PolicyError("A shell command of at most 4096 characters is required")
         settings = self.settings.get("execute_bash", {})
+        # Normalize quoting only; never expand or execute model-supplied shell text.
+        try:
+            shell_words = shlex.split(command)
+            shell_spellings = (command, shlex.join(shell_words), " ".join(shell_words))
+        except ValueError:
+            shell_words = []
+            shell_spellings = (command,)
+        opencodex = self.home / ".opencodex"
+        secret_spellings = ("~/.opencodex", "$HOME/.opencodex", "${HOME}/.opencodex",
+                            str(opencodex), str(opencodex.resolve()))
+        if any(secret.casefold() in spelling.casefold() for secret in secret_spellings for spelling in shell_spellings):
+            raise PolicyError("Shell command names a protected credential path")
+        resolved_root = str(opencodex.resolve()).casefold().rstrip("/\\")
+        for word in shell_words:
+            try:
+                resolved = str(self._path(word).resolve()).casefold()
+            except PolicyError:
+                # URL/option arguments are not necessarily agent file paths.
+                continue
+            if resolved == resolved_root or resolved.startswith(resolved_root + os.sep):
+                raise PolicyError("Shell command names a protected credential path")
         for protected in ("~/.aws", "~/.ssh", "~/.gnupg", "~/.codex/auth.json", "~/.claude/.credentials.json", "~/.gemini/oauth_creds.json", str(self.home / ".aws"), str(self.home / ".ssh"), str(self.home / ".kiro/crew/.env")):
             if protected in command:
                 raise PolicyError("Shell command names a protected credential path")

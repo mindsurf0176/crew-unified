@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     prepare.add_argument('--cache-home', type=Path, help='Explicit private cache directory; the choice is persisted. Use an approved SSD path for large downloads.')
     commands.add_parser('start', help='Start only this isolated profile in the foreground; preserves agent/CI markers and accepts no prompts.')
     commands.add_parser('stop', help='Use official ocx stop for this isolated profile only.')
-    commands.add_parser('open', help='Open the isolated dashboard without starting a proxy or accepting prompts.')
+    commands.add_parser('open', help='Open the configured dashboard without starting a proxy or accepting prompts.')
     login = commands.add_parser('login', help='Human terminal only: separate login in this profile. Agent/CI Google login is refused; no risk/consent flags are supplied.')
     login.add_argument('provider', help='Explicit OpenCodex provider, for example google-antigravity. The person must review every consent prompt.')
     for name, command in commands.choices.items():
@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
             print('opencodex/' + model)
         print('Read the local model catalog only. Model availability does not prove provider authentication or inference access.')
     elif args.command == 'open':
-        print('Isolated OpenCodex dashboard opened.' if report['opened'] else 'Open the isolated OpenCodex dashboard in your browser.')
+        print('Configured OpenCodex dashboard opened.' if report['opened'] else 'Open the configured OpenCodex dashboard in your browser.')
         print('No proxy was started; login and consent are human actions.')
     else:
         print('OpenCodex connection: ' + ('configured' if report['configured'] else 'setup required'))

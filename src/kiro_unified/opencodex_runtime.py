@@ -192,8 +192,15 @@ def run_profile(command: str, *, home: Path | None = None, provider: str | None 
 
 
 def open_profile(home: Path | None = None) -> dict:
-    profile = load_profile(home)
-    # Opening the browser must never invoke `ocx gui`, which starts a proxy if
-    # none is running. No query/auth token, startup or consent acknowledgement.
-    opened = webbrowser.open(f"http://127.0.0.1:{profile['port']}/", new=2)
-    return {'opened': bool(opened), 'started': False, 'owned_profile': True}
+    # Both owned and explicitly configured existing proxies use the connection
+    # origin. An old owned lifecycle marker must not redirect an external login.
+    connection = load_connection(home)
+    origin = connection['base_url'].removesuffix('/v1')
+    owned = False
+    try:
+        load_profile(home)
+        owned = True
+    except OpenCodexConfigError:
+        pass
+    opened = webbrowser.open(origin + '/', new=2)
+    return {'opened': bool(opened), 'started': False, 'owned_profile': owned}

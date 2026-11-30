@@ -236,10 +236,10 @@ index 2a287496..6f6a0a96 100644
      def host_answered_methods(self) -> tuple[str, ...]:
 diff --git a/src/kiro_crew/acp/harness/unified.py b/src/kiro_crew/acp/harness/unified.py
 new file mode 100644
-index 00000000..0d2a3953
+index 00000000..662c8d51
 --- /dev/null
 +++ b/src/kiro_crew/acp/harness/unified.py
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,362 @@
 +"""Crew's common policy runtime; inference is brokered outside its credential mask."""
 +
 +from __future__ import annotations
@@ -314,7 +314,11 @@ index 00000000..0d2a3953
 +        from kiro_unified.mcp_registry import agent_spec_masks, registry_masks
 +        # Registries can contain plaintext MCP credentials. Only the host reads
 +        # these files; runtime tools receive the projected, governed MCP entries.
-+        hidden = tuple(dict.fromkeys((*hidden, *registry_masks(), *agent_spec_masks())))
++        # The host inference broker may reuse this default OpenCodex profile;
++        # the tool runtime needs neither its accounts nor its configuration.
++        opencodex_home = Path.home() / ".opencodex"
++        hidden = tuple(dict.fromkeys((*hidden, *registry_masks(), *agent_spec_masks(),
++                                      opencodex_home, opencodex_home.resolve())))
 +        expose = acp_tool_gate.adapter_expose_files(self.backend, hidden)
 +        return SpawnPlan(
 +            argv=[binary], extra_hidden_dirs=hidden, extra_expose_files=expose, host_auth=True
@@ -4783,10 +4787,10 @@ index 2209136e..be36c61a 100644
      assert f"{launch.binary} not found" in message
 diff --git a/test/test_acp_unified.py b/test/test_acp_unified.py
 new file mode 100644
-index 00000000..1b73658e
+index 00000000..d025a2d8
 --- /dev/null
 +++ b/test/test_acp_unified.py
-@@ -0,0 +1,593 @@
+@@ -0,0 +1,631 @@
 +"""Common-runtime host contract, with no provider or external process calls."""
 +
 +import asyncio
@@ -5380,6 +5384,44 @@ index 00000000..1b73658e
 +    params={"model":model,"cwd":str(tmp_path),"messages":[{"role":"user","content":"Synthetic"}],"tools":[]}
 +    assert (await infer(params,model=model,cwd=str(tmp_path)))["text"]=="synthetic"
 +    assert selected==[("opencodex",{"credentials":{}})]
++
++
++@pytest.mark.parametrize("sandbox_mode", ["on", "off"])
++@pytest.mark.parametrize("linked", [False, True])
++@pytest.mark.asyncio
++async def test_unified_spawn_masks_default_opencodex_profile_and_resolved_alias(
++    monkeypatch, tmp_path, sandbox_mode, linked
++):
++    from pathlib import Path
++    from kiro_crew import acp_tool_gate
++    from kiro_crew.acp import client as client_mod
++    from kiro_unified import mcp_registry
++    home = tmp_path / "synthetic-home"
++    home.mkdir()
++    profile = home / ".opencodex"
++    target = tmp_path / "synthetic-profile-target" if linked else profile
++    target.mkdir()
++    if linked:
++        try:
++            profile.symlink_to(target, target_is_directory=True)
++        except OSError:
++            pytest.skip("Directory symlinks are unavailable on this platform")
++    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
++    monkeypatch.setattr("kiro_crew.acp.launch._resolve_self_served_bin", lambda backend: ("synthetic-runtime", "fixture"))
++    monkeypatch.setattr(UnifiedHarness, "_require_protected_runtime", staticmethod(lambda: None))
++    preflight_hidden = tmp_path / "previous-mask"
++    preflight = AsyncMock(return_value=(preflight_hidden,))
++    monkeypatch.setattr(client_mod, "_run_preflight_bounded", preflight)
++    monkeypatch.setattr(mcp_registry, "registry_masks", lambda: ())
++    monkeypatch.setattr(mcp_registry, "agent_spec_masks", lambda: ())
++    exposed = []
++    monkeypatch.setattr(acp_tool_gate, "adapter_expose_files", lambda backend, hidden: exposed.append(hidden) or ())
++    plan = await UnifiedHarness().resolve_spawn(SimpleNamespace(sandbox_mode=sandbox_mode))
++    assert profile in plan.extra_hidden_dirs and target.resolve() in plan.extra_hidden_dirs
++    assert preflight_hidden in plan.extra_hidden_dirs
++    assert exposed == [plan.extra_hidden_dirs] and plan.host_auth is True
++    assert len(plan.extra_hidden_dirs) == len(set(plan.extra_hidden_dirs))
++    preflight.assert_awaited_once_with(client_mod._sandbox_preflight, backends.ACP_BACKEND_UNIFIED, sandbox_mode)
 diff --git a/test/test_claude_shared_runtime.py b/test/test_claude_shared_runtime.py
 index a79853d3..1ff70827 100644
 --- a/test/test_claude_shared_runtime.py

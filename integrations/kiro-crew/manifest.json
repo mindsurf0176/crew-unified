@@ -3,7 +3,7 @@
   "tag": "v0.13.1",
   "base_commit": "e9178c0de9e6e9ba30ac75d2bbf1c4f34788bb59",
   "integration_source_commit": "47fce48f",
-  "patch_sha256": "f90c2f3e1250c06ea53085eff9817cd29ec49d33392b82feeb6d990a567a249e",
+  "patch_sha256": "030454d1267933df383391deb37aabd7676d5c0e68e5605e56e26879876472da",
   "notes": [
     "Portable source integration; workstation launchers excluded.",
     "Adds host-owned masked state broker; separate from unchanged installed integration.",
