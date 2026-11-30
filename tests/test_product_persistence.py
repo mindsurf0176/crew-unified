@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 
 import pytest
 
@@ -81,6 +82,11 @@ async def test_standalone_local_storage_requires_explicit_mode_and_is_private(tm
     server.peer = Host()
     result = await server.create(params(tmp_path))
     state = server._path(result['sessionId'])
-    assert state.is_file() and state.stat().st_mode & 0o777 == 0o600
+    assert state.is_file()
+    if os.name == 'posix':
+        assert state.stat().st_mode & 0o777 == 0o600
+    else:
+        from kiro_unified.private_storage import read_private
+        assert read_private(state)
     assert 'binding' not in state.read_text()
     await server.close()

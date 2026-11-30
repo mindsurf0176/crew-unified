@@ -1,8 +1,12 @@
 # Support and evidence
 
-Supported first target: Kiro Crew0.13.1, Python3.12+, macOS with Crew's OS sandbox.
-Linux and Windows are not certified by this alpha. In particular read-only hooks
-fail closed without the supported OS sandbox.
+Full isolated host target: Kiro Crew 0.13.1, Python 3.12+, macOS with Crew's OS sandbox.
+Windows supports the native dashboard, CLI/API connection management, private
+storage, diagnostics and ACP/provider/MCP transports. The full upstream Crew
+harness has no native Windows OS sandbox; its preflight remains enforced. Use
+WSL2 with a working Linux Crew sandbox for that deployment, subject to manual
+acceptance. Read-only shell hooks fail closed without the supported macOS sandbox.
+See [Windows setup and limits](windows.md).
 
 | Behavior | Implemented | Evidence |
 | --- | --- | --- |

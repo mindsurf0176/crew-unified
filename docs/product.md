@@ -40,5 +40,7 @@ model switching with unchanged policy, recovery from expired credentials and
 clean integration rollback. Stars and model-list size are not execution proof.
 
 The initial source alpha is public at https://github.com/mindsurf0176/crew-unified.
-No registry package or signed binary release has been published. A local connection
-dashboard is the next product surface, using the same common execution contract.
+No registry package or signed binary release has been published. The local connection
+dashboard is available, using the same common execution contract. Windows native
+management and transport support keep the same policies; full host isolation
+remains subject to the upstream platform sandbox.

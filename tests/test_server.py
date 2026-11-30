@@ -131,3 +131,53 @@ async def test_cancel_stops_model_request(tmp_path):
     await server.dispatch('session/cancel', {'sessionId': sid})
     assert (await asyncio.wait_for(request, 2))['stopReason'] == 'cancelled'
     await server.close()
+
+
+@pytest.mark.asyncio
+async def test_threaded_stdio_reader_and_error_do_not_block_event_loop():
+    import io
+    import threading
+    from kiro_unified.server import _ThreadedReader, _daemon_io
+    assert await _ThreadedReader(io.BytesIO(b'{"fixture":true}\n')).readline() == b'{"fixture":true}\n'
+    entered, release = threading.Event(), threading.Event()
+    def blocking():
+        entered.set()
+        release.wait(3)
+    task = asyncio.create_task(_daemon_io(blocking))
+    while not entered.is_set():
+        await asyncio.sleep(0.001)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 0.5)
+    release.set()
+    def failure():
+        raise OSError('synthetic IO failure')
+    with pytest.raises(OSError, match='synthetic IO failure'):
+        await _daemon_io(failure)
+
+
+def test_installed_module_stdio_initialize_and_eof():
+    import os
+    import subprocess
+    import sys
+    message = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}}) + '\n'
+    # Keep stdin open long enough for the concurrent Peer dispatcher to answer;
+    # communicate() would close it before the response task gets a turn.
+    process = subprocess.Popen([sys.executable, '-m', 'kiro_unified.server'],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**os.environ, 'PYTHONUNBUFFERED': '1'})
+    try:
+        process.stdin.write(message.encode()); process.stdin.flush()
+        import concurrent.futures
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            response = json.loads(executor.submit(process.stdout.readline).result(timeout=10))
+        finally:
+            executor.shutdown(wait=False)
+        assert response['id'] == 1 and response['result']['protocolVersion'] == 1
+        process.stdin.close()
+        assert process.wait(timeout=10) == 0
+        assert process.stderr.read() == b''
+    finally:
+        if process.poll() is None:
+            process.kill(); process.wait(timeout=5)

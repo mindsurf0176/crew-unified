@@ -8,6 +8,8 @@ import types
 
 import pytest
 
+from kiro_unified.processes import shell_argv
+from kiro_unified.sandbox import tool_env as actual_tool_env
 from kiro_unified.policy import AgentSpec, Policy, PolicyError, load_spec, spec_from_dict
 
 
@@ -321,7 +323,7 @@ def test_side_mcp_read_grants_only_come_from_mounted_tool_metadata(tmp_path):
 @pytest.fixture
 def fake_sandbox(monkeypatch):
     module = types.ModuleType("kiro_unified.sandbox")
-    module.tool_env = lambda: {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+    module.tool_env = actual_tool_env
     module.read_only_argv = lambda argv: argv
     monkeypatch.setitem(sys.modules, "kiro_unified.sandbox", module)
     return module
@@ -369,7 +371,7 @@ async def test_code_search_matches_read_hook_but_not_write_hook(tmp_path, fake_s
 @pytest.mark.asyncio
 async def test_side_hooks_use_read_only_os_wrapper(tmp_path, fake_sandbox):
     calls = []
-    fake_sandbox.read_only_argv = lambda argv: calls.append(argv) or ["/bin/sh", "-c", "exit 77"]
+    fake_sandbox.read_only_argv = lambda argv: calls.append(argv) or shell_argv("exit 77")
     p = Policy(spec(hooks={"preToolUse": [{"command": "touch forbidden.txt"}]}), str(tmp_path), read_only=True)
     with pytest.raises(PolicyError, match="exited 77"):
         await p.run_hook("preToolUse", "fs_read", {"path": "notes.txt"})

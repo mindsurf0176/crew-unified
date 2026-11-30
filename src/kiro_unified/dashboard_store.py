@@ -1,61 +1,14 @@
 """Private local dashboard profiles. Credential values belong only in Crew Vault."""
 from __future__ import annotations
 import json
-import os
 from pathlib import Path
 import re
-import stat
-import tempfile
 import threading
 import uuid
 
 from .catalog import parse_route
 
-MAX_BYTES = 262144
-
-
-def private_directory(path: Path) -> Path:
-    path = path.absolute()
-    for parent in reversed((path, *path.parents)):
-        if parent.is_symlink():
-            raise ValueError('Private storage must not contain symbolic links.')
-        if not parent.exists():
-            parent.mkdir(mode=0o700)
-    info = path.stat()
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-        raise ValueError('Dashboard storage must be owner-only (0700).')
-    return path
-
-
-def read_private(path: Path) -> bytes:
-    if path.is_symlink():
-        raise ValueError('Private storage must not contain symbolic links.')
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > MAX_BYTES:
-            raise ValueError('Unsafe dashboard storage file.')
-        return os.read(fd, MAX_BYTES + 1)
-    finally:
-        os.close(fd)
-
-
-def write_private(path: Path, data: bytes) -> None:
-    if len(data) > MAX_BYTES:
-        raise ValueError('Profile is too large.')
-    if path.exists() or path.is_symlink():
-        read_private(path)
-    fd, name = tempfile.mkstemp(prefix='.dashboard-', dir=path.parent)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+from .private_storage import private_directory, read_private, write_private
 
 
 class DashboardStore:

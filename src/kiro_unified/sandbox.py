@@ -11,9 +11,11 @@ import shutil
 def tool_env() -> dict[str, str]:
     # Credentials belong to the inference broker, never to model-authored code.
     allowed = {'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'TMPDIR',
-               'HOME', 'USER', 'LOGNAME', 'SHELL', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+               'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP',
+               'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)',
+               'CREW_UNIFIED_BASH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
                'KIRO_HOME', 'KIROCREW_HOME'}
-    return {key: value for key, value in os.environ.items() if key in allowed}
+    return {key: value for key, value in os.environ.items() if key.upper() in {name.upper() for name in allowed}}
 
 
 def read_only_argv(argv: list[str]) -> list[str]:

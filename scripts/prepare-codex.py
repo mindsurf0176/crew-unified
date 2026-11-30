@@ -20,7 +20,7 @@ class PreparationError(Exception):
 
 def checked_path(value: str, *, directory: bool = False) -> Path:
     path = Path(os.path.abspath(os.path.expanduser(value)))
-    if any(part.is_symlink() for part in (path, *path.parents)):
+    if any(part.is_symlink() or (getattr(part, "is_junction", lambda: False)()) for part in (path, *path.parents)):
         raise PreparationError("Symlink paths are refused; choose a real checkout or artifact directory.")
     if not (path.is_dir() if directory else path.is_file()):
         raise PreparationError("Expected an existing directory." if directory else "Expected an existing regular binary file.")
@@ -29,7 +29,7 @@ def checked_path(value: str, *, directory: bool = False) -> Path:
 
 def load_pin(root: Path = ROOT) -> tuple[dict, Path]:
     try:
-        pin = json.loads((root / "upstreams.json").read_text())["codex"]
+        pin = json.loads((root / "upstreams.json").read_text(encoding="utf-8"))["codex"]
         patch = root / pin["patch"]
         if patch.resolve().is_relative_to(root.resolve()) is False:
             raise PreparationError("Patch path escapes the distribution directory.")
@@ -54,7 +54,7 @@ def git(checkout: Path, *args: str) -> str:
 
 
 def verify_checkout(checkout: Path, pin: dict, patch: Path) -> None:
-    if git(checkout, "rev-parse", "--show-toplevel") != str(checkout):
+    if Path(git(checkout, "rev-parse", "--show-toplevel")).resolve() != checkout.resolve():
         raise PreparationError("--checkout must name the repository root, not an arbitrary subdirectory.")
     if git(checkout, "rev-parse", "HEAD") != pin["base_commit"]:
         raise PreparationError("Checkout HEAD does not match the pinned base commit.")

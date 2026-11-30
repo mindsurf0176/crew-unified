@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 from typing import Any
 import uuid
 
@@ -16,6 +17,7 @@ from . import __version__
 from .policy import load_spec, spec_from_dict
 from .providers import Provider, make_provider, parse_action, supported_efforts
 from .rpc import MAX_FRAME, Peer, RpcError
+from .private_storage import private_directory, read_private, write_private
 
 ROUTES = ('codex-login', 'claude-login', 'gemini-login', 'openai-api', 'anthropic-api', 'gemini-api')
 
@@ -80,15 +82,9 @@ class Server:
             if not isinstance(result, dict) or result.get('ok') is not True:
                 raise RpcError('Crew did not confirm host-owned session persistence.')
             return
-        self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        target = self._path(session_id)
-        temporary = target.with_name(target.name + '.' + uuid.uuid4().hex + '.tmp')
-        with temporary.open('x') as stream:
-            os.chmod(temporary, 0o600)
-            json.dump(payload, stream, ensure_ascii=True)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(target)
+        private_directory(self.state_dir)
+        write_private(self._path(session_id), json.dumps(payload, ensure_ascii=True).encode(),
+                      max_bytes=MAX_FRAME)
 
     async def update(self, session_id: str, update: dict) -> None:
         assert self.peer
@@ -173,7 +169,7 @@ class Server:
         restored = {}
         if load:
             if self.standalone:
-                restored = json.loads(self._path(session_id).read_text())
+                restored = json.loads(read_private(self._path(session_id), max_bytes=MAX_FRAME))
             else:
                 assert self.peer
                 response = await self.peer.request('_kiro_unified/state/load', {
@@ -384,16 +380,70 @@ class Server:
             pass
 
 
-async def run(standalone: bool) -> None:
+async def _daemon_io(function, *args):
+    """Console handles cannot use Windows asyncio pipes; never block its event loop.
+
+    A cancelled read may remain in the OS until stdin closes. A daemon thread,
+    rather than the default executor, lets cancellation and process exit finish.
+    """
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=MAX_FRAME)
-    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
-    protocol = asyncio.streams.FlowControlMixin(loop=loop)
-    transport, _ = await loop.connect_write_pipe(lambda: protocol, sys.stdout.buffer)
-    writer = asyncio.StreamWriter(transport, protocol, None, loop)
-    async def send(frame: bytes) -> None:
-        writer.write(frame)
-        await writer.drain()
+    result = loop.create_future()
+
+    def complete(value=None, error=None):
+        if not result.done():
+            if error is None:
+                result.set_result(value)
+            else:
+                result.set_exception(error)
+
+    def invoke():
+        try:
+            value = function(*args)
+        except Exception as error:
+            completion = lambda error=error: complete(error=error)
+        else:
+            completion = lambda: complete(value)
+        try:
+            loop.call_soon_threadsafe(completion)
+        except RuntimeError:
+            pass  # The loop may already have exited after cancellation.
+
+    threading.Thread(target=invoke, daemon=True, name='crew-unified-stdio').start()
+    return await result
+
+
+class _ThreadedReader:
+    def __init__(self, stream):
+        self.stream = stream
+
+    async def readline(self):
+        return await _daemon_io(self.stream.readline, MAX_FRAME + 1)
+
+
+async def run(standalone: bool) -> None:
+    if os.name == 'nt':
+        import msvcrt
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+        reader = _ThreadedReader(sys.stdin.buffer)
+
+        def write(frame):
+            sys.stdout.buffer.write(frame)
+            sys.stdout.buffer.flush()
+
+        async def send(frame: bytes) -> None:
+            await _daemon_io(write, frame)
+    else:
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader(limit=MAX_FRAME)
+        await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+        protocol = asyncio.streams.FlowControlMixin(loop=loop)
+        transport, _ = await loop.connect_write_pipe(lambda: protocol, sys.stdout.buffer)
+        writer = asyncio.StreamWriter(transport, protocol, None, loop)
+
+        async def send(frame: bytes) -> None:
+            writer.write(frame)
+            await writer.drain()
     server = Server(standalone=standalone)
     server.peer = Peer(reader, send, server.dispatch)
     try:

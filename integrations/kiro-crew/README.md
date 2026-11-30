@@ -1,6 +1,6 @@
 # Pinned Kiro Crew source integration
 
-This is a **macOS alpha source patch**, not an installer for the signed desktop
+This is an **alpha source patch with a macOS isolated-host target**, not an installer for the signed desktop
 application. It targets upstream KiroCrew **v0.13.1**, commit
 `e9178c0de9e6e9ba30ac75d2bbf1c4f34788bb59`. The integration began from
 `47fce48f`; this portable kit additionally removes workstation paths and brokers
@@ -77,3 +77,10 @@ the upstream checkout. The patch marks modified source through its diff and does
 not grant rights to third-party trademarks, app binaries or separately licensed
 bundled programs. This repository distributes a patch, not a repackaged desktop
 application or upstream dependency bundle.
+
+## Windows
+
+The package/dashboard and private session storage support Windows. The pinned
+upstream host has no native Windows OS sandbox for Unified, so sandbox preflight
+continues to refuse that deployment. See [Windows setup and WSL2 guidance](../../docs/windows.md).
+The prepare helper prints PowerShell-compatible bootstrap commands on Windows.

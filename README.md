@@ -5,6 +5,7 @@ Keep one Crew agent configuration when you change model connections.
 Crew Unified is an independent **source alpha** for Kiro Crew. The common runtime
 owns tools, hooks, approvals and read-only behavior; model connectors return
 validated decisions. The first integration targets Kiro Crew **0.13.1** on macOS.
+Native Windows dashboard/CLI support is available; see [Windows setup and limits](docs/windows.md).
 It is not an official Kiro product and does not require OpenCodex.
 
 ## Local connection dashboard

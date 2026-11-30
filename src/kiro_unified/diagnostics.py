@@ -13,12 +13,13 @@ import subprocess
 
 from .catalog import PROVIDERS, parse_route
 from .providers import GEMINI_INFERENCE_CLI_VERSION
+from .processes import native_argv
 
 
 def _probe(binary: str, argument: str) -> str | None:
     try:
-        result = subprocess.run([binary, argument], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+        result = subprocess.run(native_argv([binary, argument]), capture_output=True, text=True, timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError, UnicodeError):
         return None
     return result.stdout[:131072] if result.returncode == 0 else None
 
@@ -28,7 +29,7 @@ def _manifest(binary: Path) -> dict:
     if not path.exists():
         return {"identity": "unverified", "manifest_present": False, "ready": True}
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         expected = data.get("sha256", data.get("binary_sha256"))
         if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
             raise ValueError
@@ -96,7 +97,7 @@ def crew_status() -> dict:
         for root in roots:
             path = Path(root) / "agent_sdk" / "backends.py"
             if path.is_file() and path.stat().st_size < 2_000_000:
-                patched = bool(re.search(r'ACP_BACKEND_UNIFIED\s*=\s*[\"\']unified[\"\']', path.read_text()))
+                patched = bool(re.search(r'ACP_BACKEND_UNIFIED\s*=\s*[\"\']unified[\"\']', path.read_text(encoding="utf-8")))
                 if patched:
                     break
         return {"installed": bool(spec), "unified_registration_detected": patched,

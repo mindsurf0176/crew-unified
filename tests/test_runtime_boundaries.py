@@ -7,6 +7,7 @@ import signal
 
 import pytest
 
+from kiro_unified.processes import shell_argv
 from kiro_unified.engine import Engine
 from kiro_unified.policy import AgentSpec
 from kiro_unified.providers import Action, Provider
@@ -81,6 +82,7 @@ async def test_steering_invalidates_an_inflight_write_proposal(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ps assertion; Windows Job cleanup has a native test")
 async def test_completed_shell_reaps_background_descendants(tmp_path):
     async def approve(*_):
         return True
@@ -88,8 +90,7 @@ async def test_completed_shell_reaps_background_descendants(tmp_path):
         pass
     engine = Engine(AgentSpec('fixture', tools=['execute_bash']), str(tmp_path), 'test/auto', Provider(), approve, emit)
     pidfile = tmp_path / 'child.pid'
-    await engine._process(['/bin/bash', '--noprofile', '--norc', '-c',
-        'sleep 120 >/dev/null 2>&1 & echo $! > ' + shlex.quote(str(pidfile))])
+    await engine._process(shell_argv('sleep 120 >/dev/null 2>&1 & echo $! > ' + shlex.quote(str(pidfile)), bash=True))
     pid = int(pidfile.read_text())
     for _ in range(25):
         child = await asyncio.create_subprocess_exec('/bin/ps', '-o', 'stat=', '-p', str(pid), stdout=asyncio.subprocess.PIPE)

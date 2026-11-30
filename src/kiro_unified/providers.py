@@ -12,12 +12,14 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import tempfile
 from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+from .processes import spawn, terminate_tree
+from .private_storage import private_directory
 from jsonschema import ValidationError, validate
 
 
@@ -357,8 +359,8 @@ def _login_env() -> dict[str, str]:
 async def _run_cli(argv: list[str], *, prompt: str = "", env: dict[str, str], cwd: str) -> str:
     """Bounded subprocess IO; abort kills the whole inference process tree."""
     try:
-        proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.PIPE, env=env, cwd=cwd, start_new_session=True)
+        proc = await spawn(*argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE, env=env, cwd=cwd)
     except OSError:
         raise ProviderError("The selected login CLI could not be started.") from None
 
@@ -388,15 +390,11 @@ async def _run_cli(argv: list[str], *, prompt: str = "", env: dict[str, str], cw
     try:
         stdout = await asyncio.wait_for(exchange(), CLI_TIMEOUT)
     except BaseException as error:
-        if proc.returncode is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            await proc.wait()
+        await terminate_tree(proc)
         if isinstance(error, TimeoutError):
             raise ProviderError("The login CLI exceeded its inference time limit.") from None
         raise
+    await terminate_tree(proc)
     if proc.returncode:
         try:
             failure = json.loads(stdout)
@@ -460,13 +458,15 @@ class LoginProvider(Provider):
             raise ProviderError(f"Install and sign in to the official {'Claude Code' if self.route == 'claude-login' else 'Gemini CLI'} first.")
         env = _login_env()
         with tempfile.TemporaryDirectory(prefix="kiro-inference-", dir=os.environ.get("KIRO_UNIFIED_SCRATCH")) as scratch:
+            scratch = str(Path(scratch).resolve() / 'private')
+            private_directory(Path(scratch))
             prompt = _login_prompt(messages, tools, cwd)
             if self.route == "codex-login":
                 help_text = await _run_cli([binary, "--help"], env=env, cwd=scratch)
                 if "--kiro-inference-only" not in help_text:
                     raise ProviderError("KIRO_CODEX_INFERENCE_BIN does not expose the verified inference-only contract.")
                 schema = Path(scratch) / "action-schema.json"
-                schema.write_text(json.dumps(LOGIN_SCHEMA))
+                schema.write_text(json.dumps(LOGIN_SCHEMA), encoding="utf-8")
                 output = Path(scratch) / "decision.json"
                 env["KIRO_CODEX_INFERENCE_ONLY"] = "1"
                 argv = [binary, "--kiro-inference-only", "--ignore-user-config", "--ignore-rules", "--ephemeral",
@@ -511,14 +511,20 @@ class LoginProvider(Provider):
                 for filename in ("oauth_creds.json", "google_accounts.json"):
                     source = original / filename
                     if source.is_file():
-                        (isolated / filename).symlink_to(source)
+                        if os.name == 'nt':
+                            try:
+                                os.link(source, isolated / filename)
+                            except OSError:
+                                raise ProviderError('Gemini CLI credential isolation requires the scratch directory on the same Windows volume as its sign-in files. Set KIRO_UNIFIED_SCRATCH accordingly; credentials are not copied.') from None
+                        else:
+                            (isolated / filename).symlink_to(source)
                 settings = {"tools": {"core": [], "discoveryCommand": None}, "mcpServers": {}, "hooksConfig": {"enabled": False},
                             "skills": {"enabled": False}, "experimental": {"enableAgents": False}, "context": {"fileName": []},
                             "security": {"auth": {"selectedType": "oauth-personal"}}}
                 config = isolated / "settings.json"
-                config.write_text(json.dumps(settings))
+                config.write_text(json.dumps(settings), encoding="utf-8")
                 empty = home / "system-defaults.json"
-                empty.write_text("{}")
+                empty.write_text("{}", encoding="utf-8")
                 env.update({"GEMINI_CLI_HOME": scratch, "GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(config),
                             "GEMINI_CLI_SYSTEM_DEFAULTS_PATH": str(empty), "GEMINI_CLI_NO_RELAUNCH": "true"})
                 argv = [binary, "--prompt", "Return only the JSON action for the supplied common-runtime conversation.", "--output-format", "json", "--extensions", "none"]
@@ -529,7 +535,7 @@ class LoginProvider(Provider):
                 _assert_codex_no_native_tools(raw)
                 if not output.is_file():
                     raise ProviderError("The inference-only Codex build returned no final decision.")
-                return _login_action(output.read_text(), tools)
+                return _login_action(output.read_text(encoding="utf-8"), tools)
         try:
             envelope = json.loads(raw)
         except json.JSONDecodeError:

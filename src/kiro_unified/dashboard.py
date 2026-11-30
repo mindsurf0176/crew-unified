@@ -37,6 +37,12 @@ def open_login(route: str) -> dict:
                         '-e', 'tell application "Terminal" to do script ' + json.dumps(command)],
                        check=True, capture_output=True, timeout=10)
         opened = True
+    elif sys.platform == 'win32':
+        # Never interpolate connection fields, model names or credentials.
+        terminal = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'cmd.exe'
+        subprocess.Popen([str(terminal), '/d', '/k', command],
+                         creationflags=0x00000010, close_fds=True)  # CREATE_NEW_CONSOLE
+        opened = True
     return {'opened': opened, 'command': command,
             'note': 'Complete the official CLI flow in your terminal. Opening a terminal does not verify authentication.'}
 

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 
 import httpx
@@ -223,7 +224,8 @@ async def test_gemini_isolates_config_and_keeps_empty_registry(monkeypatch, tmp_
         assert settings["mcpServers"] == {} and settings["skills"]["enabled"] is False
         assert settings["security"]["auth"]["selectedType"] == "oauth-personal"
         assert "GEMINI_API_KEY" not in env
-        assert (Path(env["GEMINI_CLI_HOME"]) / ".gemini/oauth_creds.json").is_symlink()
+        linked = Path(env["GEMINI_CLI_HOME"]) / ".gemini/oauth_creds.json"
+        assert linked.samefile(original / ".gemini/oauth_creds.json")
         calls.append((argv, cwd))
         return json.dumps({"response": json.dumps(LOGIN_TEXT), "stats": {"tools": {"totalCalls": 0}}})
 
@@ -264,21 +266,16 @@ async def test_verified_gemini_without_oauth_refuses_before_model_request(monkey
 
 @pytest.mark.asyncio
 async def test_subprocess_failure_does_not_echo_stderr(tmp_path):
-    executable = tmp_path / "fail"
-    executable.write_text("#!/bin/sh\ncat >/dev/null\nprintf secret-value >&2\nexit 7\n")
-    executable.chmod(0o700)
     with pytest.raises(p.ProviderError) as error:
-        await p._run_cli([str(executable)], env={}, cwd=str(tmp_path))
+        await p._run_cli([sys.executable, '-c', 'import sys; sys.stdin.read(); print("secret-value",file=sys.stderr); sys.exit(7)'], env=dict(os.environ), cwd=str(tmp_path))
     assert "status 7" in str(error.value) and "secret-value" not in str(error.value)
 
 
 @pytest.mark.asyncio
 async def test_claude_entitlement_error_is_actionable_without_exposing_response(tmp_path):
-    executable = tmp_path / "refused"
-    executable.write_text('#!/bin/sh\ncat >/dev/null\nprintf \'{"api_error_code":"oauth_not_allowed_for_organization","result":"private-secret"}\'\nexit 1\n')
-    executable.chmod(0o700)
+    response = json.dumps({"api_error_code": "oauth_not_allowed_for_organization", "result": "private-secret"})
     with pytest.raises(p.ProviderError) as error:
-        await p._run_cli([str(executable)], env={}, cwd=str(tmp_path))
+        await p._run_cli([sys.executable, '-c', 'import sys; sys.stdin.read(); print(' + repr(response) + '); sys.exit(1)'], env=dict(os.environ), cwd=str(tmp_path))
     assert "oauth_not_allowed_for_organization" in str(error.value)
     assert "No API fallback" in str(error.value)
     assert "private-secret" not in str(error.value)
@@ -286,12 +283,9 @@ async def test_claude_entitlement_error_is_actionable_without_exposing_response(
 
 @pytest.mark.asyncio
 async def test_subprocess_timeout_is_bounded_and_child_is_reaped(monkeypatch, tmp_path):
-    executable = tmp_path / "wait"
-    executable.write_text("#!/bin/sh\ncat >/dev/null\nsleep 10\n")
-    executable.chmod(0o700)
     monkeypatch.setattr(p, "CLI_TIMEOUT", 0.05)
     with pytest.raises(p.ProviderError, match="time limit"):
-        await p._run_cli([str(executable)], env={}, cwd=str(tmp_path))
+        await p._run_cli([sys.executable, '-c', 'import sys,time; sys.stdin.read(); time.sleep(10)'], env=dict(os.environ), cwd=str(tmp_path))
 
 
 @pytest.mark.asyncio

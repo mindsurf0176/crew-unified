@@ -18,6 +18,8 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
+from .processes import spawn, terminate_tree, shell_argv
+
 
 class PolicyError(RuntimeError):
     """A policy could not be represented or refused the requested operation."""
@@ -643,12 +645,12 @@ class Policy:
         if len(payload) > 262144:
             raise PolicyError("Hook input exceeds 256 KiB")
         for entry in entries:
-            argv = ["/bin/sh", "-c", entry["command"]]
+            argv = shell_argv(entry["command"])
             if self.read_only:
                 argv = read_only_argv(argv)
-            process = await asyncio.create_subprocess_exec(*argv, cwd=self.cwd, env=tool_env(),
+            process = await spawn(*argv, cwd=self.cwd, env=tool_env(),
                          stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                         stderr=asyncio.subprocess.PIPE, start_new_session=True)
+                         stderr=asyncio.subprocess.PIPE)
             async def read_bounded(stream):
                 chunks = []
                 size = 0
@@ -667,12 +669,7 @@ class Policy:
                 process.stdin.close()
                 stdout, stderr, _ = await asyncio.wait_for(asyncio.gather(*readers, process.wait()), entry["timeout_ms"] / 1000)
             except (TimeoutError, asyncio.CancelledError, PolicyError) as error:
-                import signal
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                await process.wait()
+                await terminate_tree(process)
                 for reader in readers:
                     reader.cancel()
                 await asyncio.gather(*readers, return_exceptions=True)
@@ -682,15 +679,7 @@ class Policy:
                     raise
                 raise PolicyError(f"{event} hook timed out or was cancelled; operation refused") from None
             finally:
-                # A hook's shell may have exited while a background descendant
-                # still owns this process group. Clean it even after success.
-                import signal
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                if process.returncode is None:
-                    await process.wait()
+                await terminate_tree(process)
                 for reader in readers:
                     if not reader.done():
                         reader.cancel()

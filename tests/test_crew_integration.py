@@ -85,9 +85,13 @@ def test_private_store_survives_eviction_and_merges_side_ceiling(state_api, tmp_
     store = state_api.StateStore(home)
     store.save(SID, snapshot(state), state)
     target = home / 'auth-store-staging/unified-sessions' / (SID + '.json')
-    assert target.stat().st_mode & 0o777 == 0o600
-    assert target.parent.stat().st_mode & 0o777 == 0o700
-    assert target.parent.parent.stat().st_mode & 0o777 == 0o700
+    if os.name == 'posix':
+        assert target.stat().st_mode & 0o777 == 0o600
+        assert target.parent.stat().st_mode & 0o777 == 0o700
+        assert target.parent.parent.stat().st_mode & 0o777 == 0o700
+    else:
+        from kiro_unified.private_storage import read_private
+        assert read_private(target, max_bytes=state_api.MAX_STATE_BYTES)
     saved = target.read_bytes()
     # New runtime object, explicitly restored from a more restrictive current context.
     side = trusted(tmp_path, side=True)
@@ -124,6 +128,19 @@ def test_fresh_binding_cannot_replace_old_snapshot_after_release(state_api, tmp_
 def test_initial_publication_refuses_racing_existing_name(state_api, tmp_path, monkeypatch):
     home = tmp_path / 'crew'; home.mkdir()
     store = state_api.StateStore(home); state = trusted(tmp_path)
+    if os.name == 'nt':
+        import kiro_unified.private_storage as storage
+        real_create = storage.create_private
+        def race_create(target, data, **kwargs):
+            real_create(target, b'previous snapshot', **kwargs)
+            return real_create(target, data, **kwargs)
+        monkeypatch.setattr(storage, 'create_private', race_create)
+        with pytest.raises(ValueError, match='cannot replace'):
+            store.save(SID, snapshot(state), state)
+        target = home / 'auth-store-staging/unified-sessions' / (SID + '.json')
+        assert target.read_bytes() == b'previous snapshot'
+        assert list(target.parent.glob('*.tmp')) == []
+        return
     real_link = os.link
     def race(source, destination, **kwargs):
         fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=kwargs['dst_dir_fd'])
@@ -139,11 +156,13 @@ def test_initial_publication_refuses_racing_existing_name(state_api, tmp_path, m
 
 @pytest.mark.parametrize('kind', ['directory-symlink', 'file-symlink', 'hardlink', 'wide-mode', 'oversize'])
 def test_store_refuses_unsafe_namespace_and_inodes(state_api, tmp_path, kind):
+    if os.name == 'nt' and kind == 'wide-mode':
+        pytest.skip('POSIX mode-bit widening; native DACL checks covered by private storage tests')
     home = tmp_path / 'crew'; home.mkdir()
     outside = tmp_path / 'outside'; outside.mkdir()
     if kind == 'directory-symlink':
         (home / 'auth-store-staging').symlink_to(outside, target_is_directory=True)
-        with pytest.raises(OSError):
+        with pytest.raises((OSError, ValueError)):
             state_api.StateStore(home).save(SID, snapshot(trusted(tmp_path)), trusted(tmp_path))
         assert not list(outside.iterdir())
         return
@@ -294,3 +313,21 @@ async def test_pending_save_cancel_and_bad_binding_never_persist(host_harness, t
         await harness.answer_payload_request('_kiro_unified/state/save', bad)
     assert not list(home.rglob('*.json'))
     await harness.end_session(state)
+
+
+@pytest.mark.asyncio
+async def test_windows_host_refuses_missing_upstream_sandbox(host_harness, monkeypatch):
+    harness, _home = host_harness
+    client = types.ModuleType('kiro_crew.acp.client')
+    launch = types.ModuleType('kiro_crew.acp.launch')
+    def must_not_resolve(*args):
+        raise AssertionError('unsafe host launch attempted')
+    launch._resolve_self_served_bin = must_not_resolve
+    errors = types.ModuleType('kiro_crew.acp.session_handle')
+    errors.AcpRuntimeError = RuntimeError
+    monkeypatch.setitem(sys.modules, client.__name__, client)
+    monkeypatch.setitem(sys.modules, launch.__name__, launch)
+    monkeypatch.setitem(sys.modules, errors.__name__, errors)
+    monkeypatch.setitem(harness.resolve_spawn.__func__.__globals__, 'os', SimpleNamespace(name='nt'))
+    with pytest.raises(RuntimeError, match='credential-isolation sandbox'):
+        await harness.resolve_spawn(SimpleNamespace(sandbox_mode='off'))

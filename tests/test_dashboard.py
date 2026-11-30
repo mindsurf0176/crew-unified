@@ -135,6 +135,7 @@ def test_bounded_request(server):
     assert request(server, '/api/connections', payload={'api_key': 'x' * 40000})[0] == 413
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX mode bits; native Windows DACL checks tested separately')
 def test_private_storage_refuses_symlinks_and_unsafe_permissions(tmp_path):
     store = DashboardStore(tmp_path / 'home')
     outside = tmp_path / 'outside'
@@ -155,8 +156,8 @@ def test_bridge_preserves_config_and_refuses_stale_preview(tmp_path, monkeypatch
     config = {'agent': {'acp_backend': 'unified', 'model': 'codex-login/auto', 'sandbox': 'strict'},
               'mobile': {'keep': True}, 'unknown': {'keep': 'exact'}}
     path = home / 'config.json'
-    path.write_text(json.dumps(config))
-    path.chmod(0o600)
+    from kiro_unified.private_storage import create_private
+    create_private(path, json.dumps(config).encode())
     bridge = CrewBridge(home, python=Path('/fixture/python'))
     def call(operation, **payload):
         if operation == 'apply':
@@ -232,8 +233,8 @@ def test_bridge_does_not_echo_subprocess_failure_or_key(tmp_path, monkeypatch):
 def test_bridge_requires_unified_setup_and_one_time_preview(tmp_path, monkeypatch):
     store = DashboardStore(tmp_path)
     path = tmp_path / 'config.json'
-    path.write_text(json.dumps({'agent': {'acp_backend': 'codex'}}))
-    path.chmod(0o600)
+    from kiro_unified.private_storage import create_private
+    create_private(path, json.dumps({'agent': {'acp_backend': 'codex'}}).encode())
     bridge = CrewBridge(tmp_path)
     def call(operation, **payload):
         if operation == 'apply':
@@ -343,8 +344,12 @@ def test_owner_gate_never_releases_credentials_over_unauthenticated_http(server)
     assert app.session_token.encode() not in request(server, '/api/state')[1]
     status, _, _ = request(server, '/api/session', payload={'token': app.owner_access}, headers={'Authorization': ''})
     assert status == 401
-    assert app.bootstrap_path.stat().st_mode & 0o777 == 0o600
-    assert app.bootstrap_path.parent.stat().st_mode & 0o777 == 0o700
+    from kiro_unified.private_storage import private_directory, read_private
+    assert read_private(app.bootstrap_path)
+    assert private_directory(app.bootstrap_path.parent) == app.bootstrap_path.parent
+    if os.name != 'nt':
+        assert app.bootstrap_path.stat().st_mode & 0o777 == 0o600
+        assert app.bootstrap_path.parent.stat().st_mode & 0o777 == 0o700
     assert app.owner_access.encode() in app.bootstrap_path.read_bytes()
 
 
@@ -399,3 +404,32 @@ def test_app_session_is_bearer_only_not_cross_port_cookie(server):
     assert 'Set-Cookie' not in headers
     assert request(server, '/api/session', headers={'Authorization': ''})[0] == 401
     assert request(server, '/api/session', headers={'Authorization': 'Bearer wrong'})[0] == 401
+
+
+def test_bridge_detects_platform_venv(tmp_path, monkeypatch):
+    monkeypatch.delenv('KIRO_UNIFIED_CREW_PYTHON', raising=False)
+    home, checkout = tmp_path / 'home', tmp_path / 'checkout'
+    home.mkdir()
+    interpreter = checkout / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_bytes(b'fixture')
+    (home / 'live_target.json').write_text(json.dumps({'checkout': str(checkout)}))
+    bridge = CrewBridge(home)
+    assert bridge.python == interpreter and bridge.source == checkout / 'src'
+
+
+def test_windows_login_uses_only_fixed_commands(monkeypatch):
+    import subprocess
+    import sys
+    from kiro_unified.dashboard import open_login
+    calls = []
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(subprocess, 'Popen', lambda argv, **kwargs: calls.append((argv, kwargs)))
+    assert open_login('claude-login')['opened']
+    argv, kwargs = calls[0]
+    assert argv[-3:] == ['/d', '/k', 'claude auth login']
+    assert Path(argv[0]).name == 'cmd.exe'
+    assert kwargs['creationflags'] == 0x10 and kwargs['close_fds'] is True
+    with pytest.raises(ValueError):
+        open_login('claude-login & injected')
+    assert len(calls) == 1

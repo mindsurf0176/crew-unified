@@ -34,7 +34,7 @@ def known_live_roots() -> set[Path]:
         if not pointer.exists():
             continue
         try:
-            value = json.loads(pointer.read_text())
+            value = json.loads(pointer.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise ValueError('A source-target pointer cannot be verified; check it before preparing Crew.') from None
         checkout = value.get('checkout') if isinstance(value, dict) else None
@@ -71,13 +71,14 @@ def bootstrap_commands(checkout: Path, *, python: str = 'python3.12') -> list[st
     """Instructions only: no venv, network installation, config edit or service restart."""
     checkout = checkout.resolve()
     interpreter = checkout / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    q = shlex.quote
+    q = (lambda value: "'" + value.replace("'", "''") + "'") if os.name == 'nt' else shlex.quote
+    invoke = '& ' if os.name == 'nt' else ''
     return [
-        f'{q(python)} -m venv {q(str(checkout / ".venv"))}',
-        f'{q(str(interpreter))} -m pip install -e {q(str(PRODUCT))} -e {q(str(checkout))}',
+        f'{invoke}{q(python)} -m venv {q(str(checkout / ".venv"))}',
+        f'{invoke}{q(str(interpreter))} -m pip install -e {q(str(PRODUCT))} -e {q(str(checkout))}',
         f'npm --prefix {q(str(checkout / "website"))} ci',
         f'npm --prefix {q(str(checkout / "website"))} run build',
-        f'{q(str(interpreter))} -m kiro_crew.frontend stage {q(str(checkout))}',
+        f'{invoke}{q(str(interpreter))} -m kiro_crew.frontend stage {q(str(checkout))}',
     ]
 
 
@@ -87,7 +88,7 @@ def main() -> None:
     parser.add_argument('--apply', action='store_true', help='apply only after all checks pass; default checks without writing')
     parser.add_argument('--python', default='python3.12', help='normal user-managed interpreter used in printed bootstrap commands')
     args = parser.parse_args()
-    manifest = json.loads((PRODUCT / 'integrations/kiro-crew/manifest.json').read_text())
+    manifest = json.loads((PRODUCT / 'integrations/kiro-crew/manifest.json').read_text(encoding="utf-8"))
     try:
         result = prepare(args.checkout, PRODUCT / 'patches/kiro-crew.patch', manifest, apply=args.apply)
     except (OSError, ValueError, KeyError) as error:

@@ -74,3 +74,6 @@ and live user configuration changes were not run during dashboard QA. Automated
 backend tests cover write-only key transport, the real updater API shape and
 concurrent configuration/overlay refusal. The complete fresh desktop installation
 and per-provider live acceptance remain separate release work.
+
+For native Windows installation, terminal login and platform isolation limits,
+see [Windows](windows.md).

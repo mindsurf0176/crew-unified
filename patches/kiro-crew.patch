@@ -213,7 +213,7 @@ new file mode 100644
 index 0000000..bee05bb
 --- /dev/null
 +++ b/src/kiro_crew/acp/harness/unified.py
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,343 @@
 +"""Crew's common policy runtime; inference is brokered outside its credential mask."""
 +
 +from __future__ import annotations
@@ -265,6 +265,13 @@ index 0000000..bee05bb
 +        from kiro_crew.acp.launch import _resolve_self_served_bin
 +        from kiro_crew.acp.session_handle import AcpRuntimeError
 +
++        if os.name == 'nt':
++            raise AcpRuntimeError(
++                'Unified Crew host sessions require an OS credential-isolation sandbox. '
++                'Crew 0.13.1 does not provide this backend on native Windows. '
++                'Use the native dashboard/standalone tools, or run the complete host and '
++                'providers inside WSL2 with a supported sandbox; do not disable isolation.'
++            )
 +        binary, _search = await asyncio.to_thread(_resolve_self_served_bin, self.backend)
 +        if not binary:
 +            raise AcpRuntimeError(
@@ -888,7 +895,7 @@ new file mode 100644
 index 0000000..75a26ab
 --- /dev/null
 +++ b/src/kiro_crew/acp/unified_state.py
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,242 @@
 +"""Host-owned persistence for the unified ACP runtime (Apache-2.0)."""
 +from __future__ import annotations
 +
@@ -1013,7 +1020,7 @@ index 0000000..75a26ab
 +
 +
 +class StateStore:
-+    """Bounded JSON behind Crew's existing credential mask; all IO uses directory fds."""
++    """Bounded JSON behind Crew's credential mask; private native OS storage."""
 +    def __init__(self, crew_home: Path) -> None:
 +        self.home = Path(crew_home).expanduser().absolute()
 +
@@ -1053,6 +1060,19 @@ index 0000000..75a26ab
 +        payload = validated_state(payload, sid, trusted)
 +        data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
 +        name = session_uuid(sid) + '.json'
++        if os.name == 'nt':
++            from kiro_unified.private_storage import private_directory, create_private, write_private
++            staging = private_directory(self.home / 'auth-store-staging')
++            target = private_directory(staging / 'unified-sessions') / name
++            if trusted.get('state_persistence_owned') is True:
++                write_private(target, data, max_bytes=MAX_STATE_BYTES)
++            else:
++                try:
++                    create_private(target, data, max_bytes=MAX_STATE_BYTES)
++                except FileExistsError:
++                    raise ValueError('A new unified session cannot replace an existing snapshot.') from None
++            trusted['state_persistence_owned'] = True
++            return
 +        root = self._directory()
 +        temporary = '.' + name + '.' + secrets.token_hex(12) + '.tmp'
 +        try:
@@ -1089,6 +1109,11 @@ index 0000000..75a26ab
 +
 +    def load(self, sid: str, trusted: dict) -> dict:
 +        name = session_uuid(sid) + '.json'
++        if os.name == 'nt':
++            from kiro_unified.private_storage import private_directory, read_private
++            staging = private_directory(self.home / 'auth-store-staging')
++            target = private_directory(staging / 'unified-sessions') / name
++            return self._decode(read_private(target, max_bytes=MAX_STATE_BYTES), sid, trusted)
 +        root = self._directory()
 +        try:
 +            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
@@ -1102,6 +1127,10 @@ index 0000000..75a26ab
 +                os.close(fd)
 +        finally:
 +            os.close(root)
++        return self._decode(data, sid, trusted)
++
++    @staticmethod
++    def _decode(data: bytes, sid: str, trusted: dict) -> dict:
 +        try:
 +            payload = json.loads(data)
 +        except (ValueError, UnicodeError):

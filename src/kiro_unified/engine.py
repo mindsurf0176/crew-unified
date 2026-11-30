@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import sys
 from typing import Awaitable, Callable
 import uuid
@@ -17,6 +16,7 @@ import uuid
 import httpx
 from jsonschema import Draft202012Validator
 
+from .processes import spawn, terminate_tree, shell_argv
 from .mcp import McpClient
 from .policy import AgentSpec, Policy, PolicyError
 from .providers import Action, Provider
@@ -215,6 +215,9 @@ class Engine:
 
     @staticmethod
     def _open_no_symlink(path: Path, flags: int, mode: int = 0o600) -> int:
+        if os.name == 'nt':
+            from .windows_files import open_no_reparse
+            return open_no_reparse(path, flags, mode)
         # Walk through directory descriptors so a symlink replacement cannot redirect an open.
         parent = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -227,8 +230,8 @@ class Engine:
             os.close(parent)
 
     async def _process(self, argv: list[str], timeout: float = 90) -> str:
-        child = await asyncio.create_subprocess_exec(*argv, cwd=self.cwd, env=tool_env(),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        child = await spawn(*argv, cwd=self.cwd, env=tool_env(),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         output = bytearray()
         async def drain() -> None:
             assert child.stdout
@@ -239,13 +242,7 @@ class Engine:
         try:
             await asyncio.wait_for(drain(), timeout)
         finally:
-            # The group can still contain background descendants after the leader exits.
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            if child.returncode is None:
-                await child.wait()
+            await terminate_tree(child)
         return f'exit_code={child.returncode}\n' + output.decode(errors='replace')
 
     async def native(self, name: str, args: dict) -> str:
@@ -258,7 +255,7 @@ class Engine:
             path = self.path(args['path'])
             self.policy.check('fs_write', {'path': str(path)})
             # Parents are explicit filesystem state; do not create undeclared directories.
-            with os.fdopen(self._open_no_symlink(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), 'w') as stream:
+            with os.fdopen(self._open_no_symlink(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), 'w', encoding='utf-8', newline='') as stream:
                 stream.write(args['content'])
             return f'Wrote {len(args["content"].encode())} bytes.'
         if name == 'code':
@@ -294,7 +291,7 @@ class Engine:
                         continue
             return '\n'.join(found)[:OUTPUT_LIMIT]
         if name == 'execute_bash':
-            return await self._process(['/bin/bash', '--noprofile', '--norc', '-c', args['command']])
+            return await self._process(shell_argv(args['command'], bash=True))
         if name == 'web_fetch':
             url = args['url']
             async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:

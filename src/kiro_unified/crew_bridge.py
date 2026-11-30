@@ -9,6 +9,12 @@ import subprocess
 import sys
 import threading
 
+try:
+    from .private_storage import private_directory, create_private
+except ImportError:  # Executed directly by an existing Crew interpreter.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from kiro_unified.private_storage import private_directory, create_private
+
 KEY_ENV = {'openai-api': 'OPENAI_API_KEY', 'anthropic-api': 'ANTHROPIC_API_KEY', 'gemini-api': 'GEMINI_API_KEY'}
 
 
@@ -40,9 +46,9 @@ class CrewBridge:
                 self.python = Path(explicit)
             else:
                 try:
-                    pointer = json.loads((home / 'live_target.json').read_text())
+                    pointer = json.loads((home / 'live_target.json').read_text(encoding='utf-8'))
                     checkout = Path(pointer['checkout'])
-                    candidate = checkout / '.venv/bin/python'
+                    candidate = checkout / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
                     if candidate.is_file():
                         self.python, self.source = candidate, checkout / 'src'
                 except (OSError, ValueError, KeyError, TypeError):
@@ -58,7 +64,7 @@ class CrewBridge:
         request = json.dumps({'operation': operation, 'home': str(self.home), **payload})
         try:
             result = subprocess.run([str(self.python), str(Path(__file__).resolve()), '--bridge'],
-                                    input=request, capture_output=True, text=True, timeout=20, env=env)
+                                    input=request, capture_output=True, text=True, encoding='utf-8', timeout=20, env=env)
             value = json.loads(result.stdout) if result.returncode == 0 else None
             if not isinstance(value, dict) or not value.get('ok'):
                 raise ValueError
@@ -162,8 +168,7 @@ def _bridge_main() -> int:
             if not isinstance(changes, dict) or set(changes) != {'model', 'unified_models', 'unified_env'}:
                 raise ValueError
             directory = home / 'auth-store-staging' / 'crew-unified-dashboard'
-            if directory.is_symlink() or not directory.is_dir() or directory.stat().st_mode & 0o077:
-                raise ValueError
+            private_directory(directory)
 
             def mutate(config):
                 # Crew calls this while holding its authoritative config.json.lock.
@@ -176,11 +181,7 @@ def _bridge_main() -> int:
                 if config.get('agent', {}).get('acp_backend') != 'unified':
                     raise ValueError
                 backup = directory / ('config-backup-' + secrets.token_hex(8) + '.json')
-                fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, 'wb') as stream:
-                    stream.write(raw)
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                create_private(backup, raw, max_bytes=2_000_000)
                 config['agent'].update(changes)
                 return config
 

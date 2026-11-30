@@ -1,6 +1,6 @@
 [project]
 name = "crew-unified"
-version = "0.1.0a2"
+version = "0.1.0a3"
 description = "One Crew policy runtime with interchangeable model connections"
 readme = "README.md"
 license = "Apache-2.0"
@@ -10,6 +10,8 @@ dependencies = ["PyYAML>=6.0.2", "jsonschema>=4.23", "httpx>=0.28"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3.12",
   "Topic :: Software Development",
 ]

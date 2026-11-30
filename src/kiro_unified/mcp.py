@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from .processes import spawn, terminate_tree
 from .rpc import MAX_FRAME, Peer, RpcError
 from .sandbox import tool_env
 
@@ -39,11 +40,10 @@ class McpClient:
             env = self.entry.get('env', [])
             if isinstance(env, list):
                 env = {item['name']: item['value'] for item in env}
-            self.process = await asyncio.create_subprocess_exec(
+            self.process = await spawn(
                 self.entry['command'], *self.entry.get('args', []), cwd=self.cwd,
                 env={**tool_env(), **env}, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=MAX_FRAME,
-                start_new_session=True,
             )
             async def send(frame: bytes) -> None:
                 assert self.process and self.process.stdin
@@ -135,27 +135,7 @@ class McpClient:
         if self.http:
             await self.http.aclose()
         if self.process:
-            import signal
-            try:
-                os.killpg(self.process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                await asyncio.wait_for(self.process.wait(), 3)
-            except TimeoutError:
-                try:
-                    os.killpg(self.process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                await self.process.wait()
-            finally:
-                # A launcher may exit while its child still owns the process group.
-                try:
-                    os.killpg(self.process.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    # macOS can report EPERM for a group of already-dead orphans.
-                    # The initial TERM above is still required to succeed.
-                    pass
+            await terminate_tree(self.process, graceful=True)
         for task in [self.reader_task, self.stderr_task]:
             if task:
                 task.cancel()

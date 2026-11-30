@@ -26,17 +26,17 @@ def pinned(tmp_path, prepare, monkeypatch):
     source.mkdir()
     git(source, "init", "-q")
     target = source / "example.txt"
-    target.write_text("original\n")
+    target.write_text("original\n", newline="")
     git(source, "add", "example.txt")
     git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
     base = git(source, "rev-parse", "HEAD")
-    target.write_text("inference only\n")
+    target.write_text("inference only\n", newline="")
     patch_text = git(source, "diff") + "\n"
     git(source, "checkout", "--", "example.txt")
     distribution = tmp_path / "distribution"
     distribution.mkdir()
     patch = distribution / "inference.patch"
-    patch.write_text(patch_text)
+    patch.write_text(patch_text, newline="")
     pin = {"base_commit": base, "patch": patch.name,
            "patch_sha256": hashlib.sha256(patch.read_bytes()).hexdigest(),
            "rust_toolchain": "1.99.1", "repository": "https://example.invalid/upstream.git"}
