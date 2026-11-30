@@ -77,7 +77,7 @@ credential/session data. Do not copy a private startup file to another user.
 ## Verification
 
 GitHub Actions runs the same source tests and wheel/sdist checks on Windows,
-Linux and macOS. Native Windows CI passes 270 tests with five POSIX-only cases excluded.
+Linux and macOS. Native Windows CI passes 273 tests with five POSIX-only cases excluded.
 Windows-specific tests exercise native ACLs, process cleanup,
 private storage and stdio without real accounts. This is separate from a GUI
 walkthrough, provider entitlement and a fresh Crew desktop installation.

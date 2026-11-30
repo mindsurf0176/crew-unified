@@ -48,7 +48,7 @@ CLI startup file through owner bootstrap into the authenticated state API.
 The local macOS suite passes 269 tests with nine Windows-specific cases excluded.
 The exact pinned Crew v0.13.1 patch was checked and applied in a fresh isolated
 checkout. Wheel/sdist and public-source/artifact validation passed. Native Windows
-CI passes 270 tests with five POSIX-specific cases excluded; its wheel/sdist and
-public artifact checks also pass. [Three-platform workflow](https://github.com/mindsurf0176/crew-unified/actions/runs/46332505676). These results remain separate from GUI and live
+CI passes 273 tests with five POSIX-specific cases excluded; its wheel/sdist and
+public artifact checks also pass. [Three-platform workflow](https://github.com/mindsurf0176/crew-unified/actions/runs/46332903436). These results remain separate from GUI and live
 provider acceptance. Upstream native Windows full-host isolation is unavailable,
 and the Unified harness explicitly refuses that deployment. See [Windows](windows.md).
