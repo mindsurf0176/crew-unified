@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="crew-unified-csrf" content="__CREW_UNIFIED_CSRF__">
+  <title>Crew Unified · Model connections</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <aside class="sidebar" aria-label="Workspace">
+    <a class="brand" href="#overview" aria-label="Crew Unified home"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M9 9h14v14H9zM9 9l14 14M23 9L9 23" stroke="currentColor" stroke-width="1.5"/><circle cx="9" cy="9" r="3" fill="currentColor"/><circle cx="23" cy="9" r="3" fill="currentColor"/><circle cx="9" cy="23" r="3" fill="currentColor"/><circle cx="23" cy="23" r="3" fill="currentColor"/></svg><span>Crew Unified<span class="brand-sub">MODEL WORKSPACE</span></span></a>
+    <div class="workspace-tag"><span class="local-dot"></span> Local workspace <span class="tag-lock" aria-hidden="true">⌘</span></div>
+    <p class="nav-label">WORKSPACE</p>
+    <nav class="navigation" aria-label="Main navigation">
+      <a href="#overview" data-page="overview"><span data-icon="overview"></span>Overview</a>
+      <a href="#connections" data-page="connections"><span data-icon="connections"></span>Connections<span class="nav-count" id="connection-count">—</span></a>
+      <a href="#models" data-page="models"><span data-icon="models"></span>Models</a>
+      <a href="#diagnostics" data-page="diagnostics"><span data-icon="diagnostics"></span>Diagnostics</a>
+    </nav>
+    <div class="sidebar-bottom"><div class="runtime-mark"><span data-icon="shield"></span><div>One shared runtime<span>Your Kiro rules stay in charge.</span></div></div><div class="sidebar-meta"><span id="version">Crew Unified</span><span>Local only</span></div></div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <span id="breadcrumb-page">Overview</span></div><div class="header-links"><a class="docs-link" href="https://github.com/mindsurf0176/crew-unified#readme" target="_blank" rel="noopener noreferrer">Documentation <span aria-hidden="true">↗</span></a><a class="button star-button" href="https://github.com/mindsurf0176/crew-unified" target="_blank" rel="noopener noreferrer"><span data-icon="star"></span>Star on GitHub <span class="external-arrow" aria-hidden="true">↗</span></a></div></header>
+    <main id="main" tabindex="-1"><div id="content" aria-busy="true"><div class="loading-state"><span class="spinner"></span><p>Loading your workspace…</p></div></div></main>
+    <footer class="main-footer"><span>Credentials stay on this machine.</span><span>No inference runs on page load.</span></footer>
+  </div>
+  <div id="announcement" class="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="connection-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-description">
+    <form id="connection-form">
+      <div class="dialog-header"><div><p class="eyebrow">MODEL CONNECTION</p><h2 id="dialog-title">Add connection</h2></div><button type="button" class="icon-button" id="close-dialog" aria-label="Close dialog">×</button></div>
+      <p id="dialog-description" class="muted">Choose a provider. Keep the same Crew tools and Kiro rules.</p>
+      <input type="hidden" id="connection-id">
+      <fieldset class="provider-field"><legend>Provider</legend><div class="provider-options"><label><input type="radio" name="provider" value="codex" checked><span><b class="provider-letter" aria-hidden="true">O</b>OpenAI</span></label><label><input type="radio" name="provider" value="claude"><span><b class="provider-letter" aria-hidden="true">A</b>Anthropic</span></label><label><input type="radio" name="provider" value="gemini"><span><b class="provider-letter" aria-hidden="true">G</b>Google</span></label></div></fieldset>
+      <fieldset class="auth-field"><legend>Connection method</legend><div class="segmented"><label><input type="radio" name="auth" value="login" checked><span>CLI login</span></label><label><input type="radio" name="auth" value="api"><span>API key</span></label></div></fieldset>
+      <div id="login-guidance" class="guidance"><span data-icon="terminal"></span><div><strong>Use your official CLI login</strong><p id="login-copy">Your account controls model access. Opening sign-in does not verify authentication.</p><button type="button" class="button small" id="sign-in">Open sign-in terminal <span aria-hidden="true">↗</span></button><div id="login-result" hidden></div></div></div>
+      <div class="field" id="api-key-field" hidden><label for="api-key">API key <span class="optional" id="key-optional"></span></label><input id="api-key" name="api_key" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste an existing API key"><p class="field-help">Saved in Crew Vault and never shown again. Leave blank only if Crew already has a key configured.</p></div>
+      <div class="field"><label for="model-id">Model ID</label><input id="model-id" name="model" required autocomplete="off" spellcheck="false" value="auto"><p class="field-help" id="model-help">Use auto for your CLI default, or enter a model available to your account.</p></div>
+      <div class="field"><label for="connection-label">Connection name <span class="optional">optional</span></label><input id="connection-label" name="label" maxlength="100" autocomplete="off" placeholder="e.g. Everyday coding"></div>
+      <p class="form-error" id="form-error" role="alert" hidden></p>
+      <div class="dialog-footer"><span>Saving does not change Crew settings.</span><div><button type="button" class="button" id="cancel-dialog">Cancel</button><button type="submit" class="button primary" id="save-connection">Save connection</button></div></div>
+    </form>
+  </dialog>
+</body>
+</html>

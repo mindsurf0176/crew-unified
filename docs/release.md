@@ -9,11 +9,11 @@ Prepared locally:
 
 Before public alpha:
 
-- [ ] Review the exact release commit and exported archive.
+- [x] Review the initial alpha commit and exported archive.
 - [x] Run package installation and source patch preparation in separate clean directories.
 - [x] Confirm host-owned persistence roundtrip, Side Chat ceiling and cross-binding refusal in synthetic protocol/host tests.
 - [x] Confirm the package includes runtime files and legal notices.
-- [ ] Choose the repository owner/name and approve the exact public artifact.
+- [x] User approved mindsurf0176/crew-unified; initial source alpha d17d9dd is public.
 
 Before installation beta:
 

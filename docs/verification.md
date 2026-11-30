@@ -15,8 +15,23 @@
 - Public-source/artifact rules check personal paths, key-like values, private
   files, source checksums and legal notices without printing matched values.
 
-This productization did not run model inference, log in, provision credentials,
-replace a signed desktop app, change the working installation, or publish a
-repository/package. A fresh full Crew desktop bootstrap and per-provider live
+The initial source alpha was published to GitHub. This verification did not run
+model inference, log in, provision credentials, replace a signed desktop app,
+change the working installation or upload a package. A fresh full Crew desktop bootstrap and per-provider live
 acceptance remain beta release work. Existing maintainer live Codex evidence
 comes from the predecessor integration, not a newly certified public install.
+
+## Dashboard alpha 0.1.0a2
+
+The full local suite passes 256 tests. Browser checks at 1440px and 390px cover
+connection creation (including a blank optional name), selection, preview,
+synthetic apply, diagnostics, key clearing, escaped labels and GitHub link target.
+A second loopback origin has no dashboard sessionStorage entry and receives no
+Authorization credential. Dashboard auth uses no cookies. Owner bootstrap and
+reload are exercised without live user authentication/config writes.
+
+The built 0.1.0a2 wheel was installed in a separate environment. Its CLI, packaged
+static assets, anonymous-access refusal, one-time bootstrap and authenticated API
+were checked. An isolated Chrome profile also followed the actual private startup
+file into the CLI dashboard. No live provider calls or user configuration writes
+were made.

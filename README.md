@@ -7,9 +7,27 @@ owns tools, hooks, approvals and read-only behavior; model connectors return
 validated decisions. The first integration targets Kiro Crew **0.13.1** on macOS.
 It is not an official Kiro product and does not require OpenCodex.
 
+## Local connection dashboard
+
+```sh
+uv run crew-unified dashboard
+```
+
+The command opens an owner-only startup page and then your local dashboard. Add a
+Codex, Claude or Gemini CLI/API connection, select a model, preview the changes,
+and explicitly apply them to an existing Unified Crew installation. The Star on
+GitHub button opens this repository; you decide whether to star it.
+
+![Crew Unified local dashboard](assets/dashboard.png)
+
+*Shown with sample connection data. Local checks are separate from live account access.*
+
+See [dashboard setup and behavior](docs/dashboard.md). This is a local management
+surface, not a hosted proxy or automatic installer for unpatched Crew.
+
 ## Try the package
 
-Python3.12 or newer is required. From this source checkout:
+Python 3.12 or newer is required. From this source checkout:
 
 ```sh
 python3 -m venv .venv
@@ -36,7 +54,7 @@ Keep **Agent Harness = Kiro Unified** and change the model connection.
 | --- | --- | --- |
 | `codex-login/auto` | Official Codex/ChatGPT login + patched inference-only executable | Live-tested on a maintainer installation |
 | `claude-login/auto` | Official Claude CLI login | Transport-tested; live organization restriction observed |
-| `gemini-login/auto` | Official Gemini CLI OAuth, CLI0.46.0 | Transport-tested; live login pending |
+| `gemini-login/auto` | Official Gemini CLI OAuth, CLI 0.46.0 | Transport-tested; live login pending |
 | `openai-api/<model-id>` | `OPENAI_API_KEY` or Crew vault reference | Request/response tests; no public live-provider certification |
 | `anthropic-api/<model-id>` | `ANTHROPIC_API_KEY` or Crew vault reference | Request/response tests; no public live-provider certification |
 | `gemini-api/<model-id>` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` or Crew vault reference | Request/response tests; no public live-provider certification |

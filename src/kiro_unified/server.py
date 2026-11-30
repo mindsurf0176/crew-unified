@@ -12,6 +12,7 @@ from typing import Any
 import uuid
 
 from .engine import Engine, Tool
+from . import __version__
 from .policy import load_spec, spec_from_dict
 from .providers import Provider, make_provider, parse_action, supported_efforts
 from .rpc import MAX_FRAME, Peer, RpcError
@@ -245,7 +246,7 @@ class Server:
 
     async def dispatch(self, method: str, params: dict) -> dict:
         if method == 'initialize':
-            return {'protocolVersion': 1, 'agentInfo': {'name': 'kiro-unified', 'version': '0.1.0a1'},
+            return {'protocolVersion': 1, 'agentInfo': {'name': 'kiro-unified', 'version': __version__},
                 'agentCapabilities': {'loadSession': True, 'promptCapabilities': {'embeddedContext': True},
                                       'mcpCapabilities': {'http': True, 'sse': False}}, 'authMethods': []}
         if method == 'authenticate':

@@ -22,3 +22,11 @@ Live checks from a maintainer installation validate a specific account, model,
 platform and build. They do not certify another user's entitlement. CLI version
 and credential presence are local diagnostics, not live authentication checks.
 No connector silently routes around a missing credential or denied organization.
+
+## Local connection dashboard
+
+Version0.1.0a2 adds an owner-authenticated loopback dashboard, provider connection
+profiles, CLI sign-in launch, write-only Crew Vault keys, model selection,
+read-only local diagnostics and explicit preview/apply for an existing Unified
+Crew installation. Browser flows are verified with synthetic profiles; current
+Crew detection is verified read-only. No new live-provider certification is implied.

@@ -39,4 +39,6 @@ Track setup completion, time to the first approved Crew tool call, successful
 model switching with unchanged policy, recovery from expired credentials and
 clean integration rollback. Stars and model-list size are not execution proof.
 
-No GitHub or registry publication has happened as part of source preparation.
+The initial source alpha is public at https://github.com/mindsurf0176/crew-unified.
+No registry package or signed binary release has been published. A local connection
+dashboard is the next product surface, using the same common execution contract.

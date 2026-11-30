@@ -1,0 +1,328 @@
+'use strict';
+(() => {
+  // Capture the owner bootstrap once, then remove it before any async work or routing.
+  const bootstrapFragment = new URLSearchParams(location.hash.slice(1));
+  let startupAccess = bootstrapFragment.get('access');
+  if (bootstrapFragment.has('access')) {
+    history.replaceState(null, '', `${location.pathname}${location.search}#overview`);
+    bootstrapFragment.delete('access');
+  }
+  const $ = (selector) => document.querySelector(selector);
+  const content = $('#content');
+  const dialog = $('#connection-dialog');
+  const form = $('#connection-form');
+  const paths = {
+    overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+    connections: '<path d="m9 15 6-6M8 17l-1 1a4.24 4.24 0 0 1-6-6l4-4a4.24 4.24 0 0 1 6 0m2-1 1-1a4.24 4.24 0 0 1 6 6l-4 4a4.24 4.24 0 0 1-6 0" transform="translate(1 0)"/>',
+    models: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
+    diagnostics: '<path d="M4 4v16h16M7 13l4-5 4 8 5-10"/>',
+    shield: '<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8.5 11.5 2.5 2.5 4.5-5"/>',
+    star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>',
+    check: '<path d="m5 12 4 4L19 6"/>',
+    circle: '<circle cx="12" cy="12" r="8"/><path d="M12 8v5m0 3h.01"/>',
+    arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
+    refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 8a7 7 0 0 1 11.6-3L20 8M4 16l2.8 3A7 7 0 0 0 18.4 16"/>',
+    trash: '<path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>',
+    edit: '<path d="m14 5 5 5M4 20l5-1L21 7a2 2 0 0 0-5-5L4 14v6Z"/>',
+  };
+  const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.circle}</svg>`;
+  document.querySelectorAll('[data-icon]').forEach((element) => { element.innerHTML = icon(element.dataset.icon); });
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
+  let state = null;
+  let preview = null;
+  let running = false;
+  let focusReturn = null;
+  let toastTimer;
+  let csrfToken = '';
+  let sessionToken = '';
+  let sessionStorageAvailable = true;
+  const sessionStorageKey = 'crew-unified-session';
+  // This is only the local dashboard credential. Provider keys never enter storage.
+  try { sessionToken = sessionStorage.getItem(sessionStorageKey) || ''; }
+  catch { sessionStorageAvailable = false; }
+  function rememberSession() {
+    try { sessionStorage.setItem(sessionStorageKey, sessionToken); }
+    catch { sessionStorageAvailable = false; }
+  }
+  function forgetSession() {
+    sessionToken = '';
+    try { sessionStorage.removeItem(sessionStorageKey); }
+    catch { sessionStorageAvailable = false; }
+  }
+  const provider = (route) => route?.startsWith('codex') || route?.startsWith('openai') ? {name:'OpenAI',letter:'O',family:'codex'} : route?.startsWith('claude') || route?.startsWith('anthropic') ? {name:'Anthropic',letter:'A',family:'claude'} : {name:'Google',letter:'G',family:'gemini'};
+  const fullModel = (connection) => `${connection.route}/${connection.model}`;
+  const connections = () => Array.isArray(state?.connections) ? state.connections : [];
+  const selected = () => connections().find((connection) => connection.selected || fullModel(connection) === state?.selected_model);
+  const routeCheck = (route) => state?.diagnostics?.providers?.find((item) => item.route === route);
+  const badge = (label, type='') => `<span class="badge ${type}">${type === 'mint' ? '<span class="dot"></span>' : ''}${esc(label)}</span>`;
+  const logo = (route) => `<span class="provider-logo" aria-hidden="true">${provider(route).letter}</span>`;
+  const page = () => ['overview','connections','models','diagnostics'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+  function notify(message, error=false) {
+    const announcement = $('#announcement');
+    clearTimeout(toastTimer);
+    announcement.textContent = message;
+    announcement.className = `toast${error ? ' error' : ''}`;
+    announcement.hidden = false;
+    toastTimer = setTimeout(() => { announcement.hidden = true; }, 6500);
+  }
+  async function api(path, body) {
+    const options = {headers:{'Accept':'application/json'}, cache:'no-store', credentials:'omit', redirect:'error'};
+    if (sessionToken) options.headers.Authorization = `Bearer ${sessionToken}`;
+    if (body !== undefined) {
+      options.method = 'POST';
+      options.headers['Content-Type'] = 'application/json';
+      if (path !== '/api/session') options.headers['X-CSRF-Token'] = csrfToken;
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch(path, options);
+    let data;
+    try { data = await response.json(); } catch { throw new Error('The local server returned an unreadable response. Refresh and try again.'); }
+    if (!response.ok) {
+      const failure = new Error(data.error || 'The local action could not be completed.');
+      failure.status = response.status;
+      if (response.status === 401 && path !== '/api/session') ownerGate('This dashboard session has expired. Reopen the private startup page from your terminal.');
+      throw failure;
+    }
+    return data;
+  }
+  function heading(title, description, action='') {
+    return `<div class="page-heading"><div><p class="eyebrow">MODEL WORKSPACE</p><h1>${title}</h1><p>${description}</p></div>${action}</div>`;
+  }
+  function ownerGate(message='Open the dashboard from the terminal that started it.') {
+    if (dialog.open) dialog.close();
+    state = null;
+    preview = null;
+    csrfToken = '';
+    forgetSession();
+    const meta = $('meta[name="crew-unified-csrf"]');
+    if (meta) meta.content = '';
+    content.setAttribute('aria-busy','false');
+    $('#connection-count').textContent = '—';
+    content.innerHTML = heading('Open your local workspace', 'This page needs the private startup link from your terminal.') +
+      `<section class="panel owner-gate"><span class="empty-icon">${icon('shield')}</span><h2>Open from your terminal</h2><p>${esc(message)}</p><pre><code>crew-unified dashboard</code></pre><p>The command opens an owner-only startup page on this machine. Open that page to authorize this browser, then your connections will appear.</p><button class="button" data-action="reload">${icon('refresh')} Check this browser again</button></section>`;
+  }
+  const addButton = () => `<button class="button primary" data-action="add" aria-label="Add connection">${icon('plus')} Add connection</button>`;
+  function empty(title='Your first connection starts here', description='Use an existing CLI login or API key. Your Crew tools and Kiro settings stay in one place.') {
+    return `<div class="panel empty-state"><span class="empty-icon">${icon('connections')}</span><h2>${title}</h2><p>${description}</p>${addButton()}</div>`;
+  }
+  function policyPath() {
+    return `<div class="section-heading"><div><h2>Different models. The same rules.</h2><p>The model changes. Your shared execution path stays in place.</p></div></div><div class="policy-path"><div class="path-node"><span class="path-icon">${icon('models')}</span><div><strong>Model connection</strong><small>${esc(state?.selected_model || 'Choose a connection')}</small></div></div><span class="path-arrow" aria-hidden="true">→</span><div class="path-node"><span class="path-icon">${icon('shield')}</span><div><strong>Shared Kiro policy</strong><small>Permissions · context · agent settings</small></div></div><span class="path-arrow" aria-hidden="true">→</span><div class="path-node"><span class="path-icon">${icon('terminal')}</span><div><strong>Crew tools</strong><small>One runtime for every provider</small></div></div></div><p class="policy-note">${icon('circle')}Provider CLIs supply inference only. Crew integration requires the Unified host patch.</p>`;
+  }
+  function connectionTable(limit) {
+    const items = limit ? connections().slice(0, limit) : connections();
+    return `<div class="panel table-scroll"><table class="connection-table"><thead><tr><th scope="col">Connection</th><th scope="col" class="model-cell">Model</th><th scope="col" class="status-cell">Local status</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${items.map((item) => {
+      const check = routeCheck(item.route);
+      return `<tr><td><div class="connection-name">${logo(item.route)}<div><strong>${esc(item.label || provider(item.route).name)} ${item.selected || fullModel(item) === state.selected_model ? '<span class="inline-selected">Selected</span>' : ''}</strong><small>${esc(item.route)} · ${item.route.endsWith('-login') ? 'CLI login' : 'API key'}${item.route.endsWith('-api') && item.key_present ? ' saved' : ''}</small></div></div></td><td class="model-cell"><code>${esc(item.model)}</code></td><td class="status-cell">${check ? badge(check.ready ? 'Local checks passed' : 'Needs setup', check.ready ? 'mint' : 'amber') : badge('Not checked')}</td><td><div class="row-actions"><button class="button" data-action="edit" data-id="${esc(item.id)}" aria-label="Edit ${esc(item.label || item.route)}">Edit</button>${page() === 'connections' ? `<button class="icon-button" data-action="delete" data-id="${esc(item.id)}" aria-label="Delete ${esc(item.label || item.route)}">${icon('trash')}</button>` : ''}</div></td></tr>`;
+    }).join('')}</tbody></table></div>`;
+  }
+  function overview() {
+    const active = selected();
+    const check = active && routeCheck(active.route);
+    const crewReady = Boolean(state.crew?.ready);
+    const applied = active && state.crew?.applied_model === fullModel(active);
+    const nextAction = connections().length && !active ? `<a class="button primary" href="#models">${icon('models')} Choose a model</a>` : addButton();
+    const noModelContent = connections().length
+      ? '<p>Select one of your saved connections to choose the model Crew will use.</p><a class="text-link" href="#models">Choose a model →</a>'
+      : '<p>Add a connection, then choose the model you want Crew to use.</p>';
+    return heading('Overview', 'Your models, connected to one Crew workspace.', nextAction) +
+      `<div class="overview-grid"><section class="panel panel-pad" aria-label="Selected model"><div class="panel-top"><span class="panel-label">SELECTED CONNECTION</span>${active ? badge('Selected locally','mint') : badge('Needs setup','amber')}</div>${active ? `<div class="selected-model">${logo(active.route)}<div><div class="model-name">${esc(active.label || active.model)}</div><code class="model-route">${esc(fullModel(active))}</code></div></div><div class="selected-footer"><span>${applied ? 'Saved in Crew settings' : 'Not applied to Crew yet'}</span><a class="text-link" href="#models">Manage model ${icon('arrow')}</a></div>` : `<div class="empty-state compact"><span class="empty-icon">${icon('models')}</span><h2>No model selected</h2>${noModelContent}</div>`}</section><section class="panel panel-pad" aria-label="Workspace checks"><div class="panel-top"><span class="panel-label">WORKSPACE CHECKS</span><a href="#diagnostics" class="text-link">Details ${icon('arrow')}</a></div><ul class="check-list"><li><span class="check-icon ${check?.ready ? 'ok' : ''}">${icon(check?.ready ? 'check' : 'circle')}</span>Local prerequisites<span class="check-detail">${check ? check.ready ? 'Passed' : 'Needs setup' : 'Not checked'}</span></li><li><span class="check-icon ${crewReady ? 'ok' : 'warn'}">${icon(crewReady ? 'check' : 'circle')}</span>Crew integration<span class="check-detail">${crewReady ? 'Patch detected' : 'Needs setup'}</span></li><li><span class="check-icon">${icon('circle')}</span>Live authentication<span class="check-detail">Not checked</span></li></ul></section></div>`+
+      `<div class="section-heading"><div><h2>Connections <span class="section-count">${connections().length}</span></h2><p>Manage your CLI logins and API connections.</p></div><a class="text-link" href="#connections">View all ${icon('arrow')}</a></div>`+
+      (connections().length ? connectionTable(4) : empty()) + policyPath();
+  }
+  function connectionPage() {
+    return heading('Connections', 'Bring your own account. Choose CLI login or an existing API key.', addButton())+
+      `<div class="notice">${icon('shield')}<div>Saved profiles are local configuration.<p>Saving a connection does not validate authentication, spend API credits, or update Crew settings.</p></div></div>`+
+      (connections().length ? connectionTable() : empty());
+  }
+  function applyPanel() {
+    const crew = state.crew || {};
+    return `<section class="panel panel-pad apply-panel" aria-labelledby="crew-apply-heading"><div class="apply-intro"><div><p class="eyebrow">CREW SETTINGS</p><h2 id="crew-apply-heading">Review before applying</h2><p>${esc(crew.note || 'Preview the selected model changes, then explicitly apply them to your Crew configuration.')}</p></div><button class="button" data-action="preview" ${!state.selected_model ? 'disabled' : ''}>Preview changes ${icon('arrow')}</button></div>${!crew.ready ? `<div class="notice apply-notice">${icon('circle')}<div>Unified Crew setup required.<p>A saved model profile does not install the host integration. Follow the setup guide before applying.</p><a class="text-link" href="https://github.com/mindsurf0176/crew-unified#readme" target="_blank" rel="noopener noreferrer">Open setup guide ↗</a></div></div>` : ''}${preview ? `<div class="preview-result"><h3>Proposed changes</h3><pre>${esc(Array.isArray(preview.changes) ? preview.changes.map((change) => `${change.field}\n  Before: ${typeof change.before === 'string' ? change.before : JSON.stringify(change.before)}\n  After:  ${typeof change.after === 'string' ? change.after : JSON.stringify(change.after)}`).join('\n\n') || 'No settings changes.' : JSON.stringify(preview.changes, null, 2))}</pre>${(preview.notes || []).map((note) => `<p class="policy-note">${esc(note)}</p>`).join('')}<div class="apply-actions"><p>${preview.ready ? 'Only the previewed changes will be applied.' : 'Resolve the setup requirements before applying.'}</p><button class="button primary" data-action="apply" ${preview.ready ? '' : 'disabled'}>Apply to Crew</button></div></div>` : ''}</section>`;
+  }
+  function models() {
+    return heading('Models', 'Choose a saved connection, then review the change in Crew.')+
+      (connections().length ? `<div class="model-list">${connections().map((item) => {
+        const active = item.selected || fullModel(item) === state.selected_model;
+        return `<div class="panel model-row"><div class="connection-name">${logo(item.route)}<div><strong>${esc(item.label || item.model)}</strong><small><code>${esc(fullModel(item))}</code></small></div></div>${active ? badge('Selected locally','mint') : `<button class="button" data-action="select" data-id="${esc(item.id)}">Select model</button>`}</div>`;
+      }).join('')}</div>` : empty('Choose a model after adding a connection'))+applyPanel()+policyPath();
+  }
+  function diagnostics() {
+    const report = state.diagnostics;
+    return heading('Diagnostics','Read-only local checks. No sign-in or paid inference runs.',`<button class="button primary run-checks" data-action="diagnose">${icon('refresh')} Run checks</button>`)+
+      `<div class="notice">${icon('circle')}<div>Live auth not checked.<p>A CLI version or a saved key does not prove account access. These checks do not contact a model provider.</p></div></div>`+
+      (report ? `<section class="panel diagnostic-list" aria-label="Local diagnostic results">${(report.providers || []).map((item) => `<div class="diagnostic-item"><span class="check-icon ${item.ready ? 'ok' : 'warn'}">${icon(item.ready ? 'check' : 'circle')}</span><div><strong>${esc(item.route)}</strong><p>${esc(item.note || 'No details returned.')}</p></div>${badge(item.ready ? 'Local checks passed' : 'Needs setup',item.ready ? 'mint' : 'amber')}</div>`).join('') || '<div class="empty-state compact"><h2>No provider results</h2><p>The local server returned no provider checks.</p></div>'}</section><details class="diagnostic-details"><summary>View full local report</summary><pre class="diagnostic-json">${esc(JSON.stringify(report,null,2))}</pre></details>` : `<div class="panel empty-state"><span class="empty-icon">${icon('diagnostics')}</span><h2>No checks run yet</h2><p>Check installed CLI compatibility, local key presence, and Crew registration. Your credentials are never displayed.</p><button class="button" data-action="diagnose">${icon('refresh')} Run local checks</button></div>`);
+  }
+  function render() {
+    if (!state) return;
+    const current = page();
+    document.querySelectorAll('[data-page]').forEach((link) => {
+      if (link.dataset.page === current) link.setAttribute('aria-current','page');
+      else link.removeAttribute('aria-current');
+    });
+    $('#breadcrumb-page').textContent = current[0].toUpperCase()+current.slice(1);
+    $('#connection-count').textContent = connections().length;
+    $('#version').textContent = state.version ? `v${state.version}` : 'Crew Unified';
+    document.title = `${current[0].toUpperCase()+current.slice(1)} · Crew Unified`;
+    content.innerHTML = ({overview,connections:connectionPage,models,diagnostics})[current]();
+    content.setAttribute('aria-busy','false');
+  }
+  async function refresh() { state = await api('/api/state'); render(); }
+  function routeFromForm() {
+    const family = form.elements.provider.value;
+    return form.elements.auth.value === 'login' ? `${family}-login` : {codex:'openai-api',claude:'anthropic-api',gemini:'gemini-api'}[family];
+  }
+  function updateForm() {
+    const isAPI = form.elements.auth.value === 'api';
+    $('#api-key-field').hidden = !isAPI;
+    $('#login-guidance').hidden = isAPI;
+    $('#model-help').textContent = isAPI ? 'Enter the exact model ID available to your API account. An explicit model is required.' : 'Use auto for your CLI default, or enter a model available to your account.';
+    $('#model-id').placeholder = isAPI ? 'e.g. a model ID from your provider' : 'auto';
+    $('#api-key').required = false;
+    $('#key-optional').textContent = $('#connection-id').value ? 'leave blank to keep saved key' : 'optional if already configured';
+    $('#login-result').hidden = true;
+    $('#login-result').replaceChildren();
+  }
+  function openConnection(id) {
+    focusReturn = document.activeElement;
+    form.reset();
+    $('#connection-id').value = '';
+    $('#form-error').hidden = true;
+    const item = connections().find((connection) => connection.id === id);
+    $('#dialog-title').textContent = item ? 'Edit connection' : 'Add connection';
+    if (item) {
+      $('#connection-id').value = item.id;
+      form.elements.provider.value = provider(item.route).family;
+      form.elements.auth.value = item.route.endsWith('-api') ? 'api' : 'login';
+      $('#model-id').value = item.model;
+      $('#connection-label').value = item.label || '';
+    }
+    updateForm();
+    dialog.showModal();
+    form.querySelector('input[name="provider"]:checked').focus();
+  }
+  function closeDialog() { dialog.close(); }
+  dialog.addEventListener('close', () => { $('#api-key').value = ''; focusReturn?.focus(); });
+  $('#close-dialog').addEventListener('click',closeDialog);
+  $('#cancel-dialog').addEventListener('click',closeDialog);
+  form.addEventListener('change',(event) => {
+    if (event.target.name === 'auth') {
+      if (form.elements.auth.value === 'api' && $('#model-id').value === 'auto') $('#model-id').value = '';
+      if (form.elements.auth.value === 'login' && !$('#model-id').value) $('#model-id').value = 'auto';
+    }
+    if (['provider','auth'].includes(event.target.name)) { $('#api-key').value = ''; updateForm(); }
+  });
+  form.addEventListener('submit',async (event) => {
+    event.preventDefault();
+    if (running) return;
+    const route = routeFromForm();
+    const model = $('#model-id').value.trim();
+    const error = $('#form-error');
+    if (route.endsWith('-api') && model === 'auto') { error.textContent = 'Enter an explicit API model ID.'; error.hidden = false; $('#model-id').focus(); return; }
+    let payload = {route,model};
+    const label = $('#connection-label').value.trim();
+    if (label) payload.label = label;
+    if ($('#connection-id').value) payload.id = $('#connection-id').value;
+    if ($('#api-key').value.trim()) payload.api_key = $('#api-key').value.trim();
+    $('#api-key').value = '';
+    running = true;
+    $('#save-connection').disabled = true;
+    $('#save-connection').textContent = 'Saving…';
+    error.hidden = true;
+    try {
+      state = await api('/api/connections',payload);
+      preview = null;
+      closeDialog();
+      render();
+      notify('Connection saved locally. Crew settings have not changed.');
+    } catch (failure) { error.textContent = failure.message; error.hidden = false; }
+    finally { delete payload.api_key; payload = null; running = false; $('#save-connection').disabled = false; $('#save-connection').textContent = 'Save connection'; }
+  });
+  $('#sign-in').addEventListener('click',async () => {
+    const button = $('#sign-in');
+    if (button.disabled) return;
+    button.disabled = true;
+    const target = $('#login-result');
+    target.hidden = false;
+    target.textContent = 'Preparing official sign-in…';
+    try {
+      const result = await api('/api/login',{route:routeFromForm()});
+      target.innerHTML = `<p>${esc(result.note || (result.opened ? 'Sign-in terminal opened. Complete sign-in there; authentication has not been verified.' : 'Run the official sign-in command in your terminal.'))}</p>${result.command ? `<pre>${esc(result.command)}</pre><button type="button" class="button small" id="copy-login-command">Copy command</button>` : ''}`;
+      if (result.command) $('#copy-login-command').addEventListener('click',async () => {
+        try { await navigator.clipboard.writeText(result.command); notify('Sign-in command copied.'); }
+        catch { notify('Select and copy the command shown above.',true); }
+      });
+    } catch (failure) { target.textContent = failure.message; }
+    finally { button.disabled = false; }
+  });
+  content.addEventListener('click',async (event) => {
+    const button = event.target.closest('[data-action]');
+    if (!button || button.disabled || running) return;
+    const action = button.dataset.action;
+    const id = button.dataset.id;
+    if (action === 'reload') { location.reload(); return; }
+    if (action === 'add') { openConnection(); return; }
+    if (action === 'edit') { openConnection(id); return; }
+    if (action === 'delete' && !window.confirm('Delete this saved connection? This does not sign out of the provider or change Crew settings.')) return;
+    running = true;
+    button.disabled = true;
+    const previousText = button.innerHTML;
+    button.textContent = action === 'diagnose' ? 'Checking…' : action === 'apply' ? 'Applying…' : 'Working…';
+    content.setAttribute('aria-busy','true');
+    try {
+      if (action === 'select' || action === 'delete') {
+        state = await api(`/api/connections/${action}`,{id});
+        preview = null;
+        render();
+        notify(action === 'select' ? 'Model selected locally. Preview changes to apply it to Crew.' : 'Connection deleted. Crew settings have not changed.');
+      } else if (action === 'diagnose') {
+        const result = await api('/api/diagnostics/run',{});
+        if (result.connections) state = result;
+        else state.diagnostics = result;
+        render();
+        notify('Local checks finished. Live authentication was not checked.');
+      } else if (action === 'preview') {
+        preview = await api('/api/crew/preview',{});
+        render();
+        notify(preview.ready ? 'Preview ready. Review the settings below.' : 'Preview needs attention. Review the setup notes.');
+      } else if (action === 'apply') {
+        if (!preview?.ready || !preview.preview_id) throw new Error('Create a fresh settings preview before applying.');
+        const result = await api('/api/crew/apply',{preview_id:preview.preview_id});
+        preview = null;
+        await refresh();
+        notify(result.note || 'Previewed settings saved to Crew. Running host adoption has not been verified.');
+      } else if (action === 'retry') await refresh();
+    } catch (failure) { notify(failure.message,true); }
+    finally { running = false; content.setAttribute('aria-busy','false'); if (button.isConnected) { button.disabled = false; button.innerHTML = previousText; } }
+  });
+  window.addEventListener('hashchange',() => { render(); $('#main').focus({preventScroll:true}); });
+  async function start() {
+    if (startupAccess) {
+      try {
+        const session = await api('/api/session', {token:startupAccess});
+        if (!session.session_token || !session.csrf_token) throw new Error('The local server did not establish a dashboard session. Reopen the private startup page.');
+        sessionToken = session.session_token;
+        csrfToken = session.csrf_token || '';
+        rememberSession();
+        const meta = $('meta[name="crew-unified-csrf"]');
+        if (meta) meta.content = csrfToken;
+      } finally { startupAccess = null; }
+    } else if (sessionToken) {
+      const session = await api('/api/session');
+      csrfToken = session.csrf_token || '';
+      const meta = $('meta[name="crew-unified-csrf"]');
+      if (meta) meta.content = csrfToken;
+    }
+    if (!sessionToken || !csrfToken) { ownerGate(); return; }
+    await refresh();
+    if (!sessionStorageAvailable) notify('Browser session storage is unavailable. After a reload, restart the dashboard and open its new private startup page.');
+  }
+  start().catch((failure) => {
+    if (failure.status === 401) {
+      ownerGate('The startup link is no longer valid. Run the dashboard command again and open its private startup page.');
+    } else {
+      content.setAttribute('aria-busy','false');
+      content.innerHTML = heading('Workspace unavailable','The local dashboard could not load its configuration.')+`<div class="notice error">${icon('circle')}<div>${esc(failure.message)}</div></div><button class="button" data-action="retry">${icon('refresh')} Try again</button>`;
+    }
+  });
+})();

@@ -21,6 +21,9 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             sys.argv = previous
         return 0
+    if arguments and arguments[0] == "dashboard":
+        from .dashboard import main as dashboard_main
+        return dashboard_main(arguments[1:])
     parser = argparse.ArgumentParser(prog="crew-unified")
     commands = parser.add_subparsers(dest="command", required=True)
     providers = commands.add_parser("providers", help="List supported transport routes.")
@@ -29,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     diagnostics.add_argument("--json", action="store_true")
     diagnostics.add_argument("--route", help="Select route/model-id (login routes also accept route alone).")
     commands.add_parser("acp", help="Run the ACP stdio server; accepts --standalone.")
+    commands.add_parser("dashboard", help="Open the local connection dashboard.")
     args = parser.parse_args(arguments)
     if args.command == "providers":
         if args.json:
