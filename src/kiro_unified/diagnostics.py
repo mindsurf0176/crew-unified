@@ -12,6 +12,7 @@ import shutil
 import subprocess
 
 from .catalog import PROVIDERS, parse_route
+from .antigravity import capability_status
 from .providers import GEMINI_INFERENCE_CLI_VERSION
 from .processes import native_argv
 
@@ -112,6 +113,7 @@ def doctor(route: str | None = None) -> dict:
     return {"schema": 1, "selected_route": selected, "model": model,
             "providers": statuses, "crew": crew_status(),
             "platform": {"system": platform.system(), "read_only_hook_sandbox_supported": platform.system() == "Darwin" and Path("/usr/bin/sandbox-exec").is_file()},
+            "antigravity": capability_status() if selected is None else None,
             "live_status": "live_unverified", "network_requests": False,
             "ready": all(item["ready"] for item in statuses) if selected else True,
             "note": "Read-only local checks; no authentication, inference, Crew connection or API credential validation performed."}

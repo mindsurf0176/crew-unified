@@ -17,10 +17,11 @@ See [Windows setup and limits](windows.md).
 | Compact, steer, cancel, model switch | Yes | Protocol tests and isolated host fixtures |
 | Host-owned saved sessions | Product hardening | Must pass broker binding/isolation tests and isolated host checks |
 | Reasoning override | Connector-specific | Codex/Claude/OpenAI/Anthropic supported levels; Gemini override not offered |
-| Image input | No | Text and embedded text context only |
-| Arbitrary permission bundles or unknown restrictions | No | Explicit refusal |
-| Unmodified stock Crew plugin install | No | Pinned host patch required |
-| New-user one-step desktop install | Not certified | Fresh installation/rollback remains a release gate |
+| Image input | API3, Codex and Claude login | Native transport tests; fresh pinned Codex live color-image acceptance |
+| Named permission policies | Explicit private catalog | Trusted host expansion; unknown opaque KAS presets refused |
+| Agent / confirmation hooks | Yes | Bounded same-policy nested Engine; owner-authenticated one-shot approval queue |
+| Automatic isolated source installation | Yes | Bundled pinned patch; real install, sandbox preflight and removal proof |
+| Signed desktop installation / complete Windows host | Not certified | Isolated source installer; Windows uses WSL2 with mandatory sandbox preflight |
 
 Live checks from a maintainer installation validate a specific account, model,
 platform and build. They do not certify another user's entitlement. CLI version
@@ -34,3 +35,8 @@ profiles, CLI sign-in launch, write-only Crew Vault keys, model selection,
 read-only local diagnostics and explicit preview/apply for an existing Unified
 Crew installation. Browser flows are verified with synthetic profiles; current
 Crew detection is verified read-only. No new live-provider certification is implied.
+
+Version 0.1.0a4 adds explicit live connection tests, private bounded request/token
+metadata, isolated setup/rollback, optional pinned Codex build, image input and
+additional command/agent/confirmation hooks. See [parity](parity.md),
+[installation](install.md) and [Antigravity limits](antigravity.md).

@@ -444,3 +444,108 @@ def test_loopback_startup_does_not_depend_on_reverse_dns(tmp_path, monkeypatch):
         assert server.server_port > 0
     finally:
         server.server_close()
+
+
+def test_connection_test_is_explicit_sanitized_and_invalidated_by_profile_edit(server):
+    from kiro_unified.activity import result_record
+    calls = []
+    def test_connection(profile):
+        calls.append(profile['id'])
+        return result_record(profile['route'], profile['model'], code='ok', latency_ms=12,
+                             identifier=profile['id'], usage={'input_tokens': 3, 'output_tokens': 1},
+                             kind='connection_test')
+    server[2].test_connection = test_connection
+    status, body, _ = request(server, '/api/connections', payload={'route': 'codex-login', 'model': 'auto'})
+    connection = json.loads(body)['connections'][0]
+    assert connection['latest_test'] is None and not calls
+    assert request(server, '/api/connections/test', payload={'id': connection['id']})[0] == 400
+    assert request(server, '/api/connections/test', payload={'id': connection['id'], 'confirm': False})[0] == 400
+    assert not calls
+    status, body, _ = request(server, '/api/connections/test', payload={'id': connection['id'], 'confirm': True})
+    assert status == 200 and json.loads(body)['status'] == 'success'
+    assert calls == [connection['id']]
+    state = json.loads(request(server, '/api/state')[1])
+    assert state['connections'][0]['live_status'] == 'live_verified'
+    assert state['connections'][0]['latest_test']['latency_ms'] == 12
+    activity = json.loads(request(server, '/api/activity')[1])
+    assert activity['summary']['requests'] == 1 and activity['summary']['total_tokens'] == 4
+    # A credential/model/label edit needs a new test; retained history remains visible.
+    changed = {'id': connection['id'], 'route': 'codex-login', 'model': 'auto', 'label': 'Edited'}
+    state = json.loads(request(server, '/api/connections', payload=changed)[1])
+    assert state['connections'][0]['latest_test'] is None
+    assert state['activity']['requests'] == 1
+    assert request(server, '/api/activity', headers={'Authorization': ''})[0] == 401
+
+
+def test_bridge_detects_installer_python_before_checkout_venv(tmp_path):
+    import sys
+    home = tmp_path / 'crew'
+    home.mkdir()
+    checkout = tmp_path / 'source'
+    (home / 'live_target.json').write_text(json.dumps({'checkout': str(checkout), 'setup_python': sys.executable}))
+    bridge = CrewBridge(home)
+    assert bridge.python == Path(sys.executable) and bridge.source == checkout / 'src'
+
+
+def test_vault_connection_probe_resolves_only_selected_credential_in_crew_process(tmp_path, monkeypatch, capsys):
+    import io
+    import sys
+    import types
+    from types import SimpleNamespace
+    from kiro_unified.crew_bridge import _bridge_main
+    import kiro_unified.connection_tests as probes
+    from kiro_unified.activity import result_record
+    profile = {'id': 'fixture', 'route': 'openai-api', 'model': 'model-a', 'vault_ref': 'secret://fixture'}
+    raw = json.dumps({'operation': 'test_connection', 'home': str(tmp_path), 'profile': profile}).encode()
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(raw)))
+    def stub(name, **values):
+        module = types.ModuleType(name)
+        module.__dict__.update(values)
+        module.__path__ = []
+        monkeypatch.setitem(sys.modules, name, module)
+    for name in ['kiro_crew', 'kiro_crew.agent_sdk', 'kiro_crew.secrets', 'kiro_crew.mcp_gateway']:
+        stub(name)
+    stub('kiro_crew.agent_sdk.backends', ACP_BACKEND_UNIFIED='unified')
+    stub('kiro_crew.secrets.vault', SecretVault=object)
+    stub('kiro_crew.config', KiroCrewConfig=SimpleNamespace(load=lambda: SimpleNamespace(agent=SimpleNamespace(unified_env={'ANTHROPIC_API_KEY': 'secret://other'}))))
+    def resolve(mapping, home, **kwargs):
+        assert mapping == {'OPENAI_API_KEY': 'secret://fixture'}
+        return {'OPENAI_API_KEY': 'PRIVATE-VAULT-KEY'}, []
+    stub('kiro_crew.mcp_gateway.secret_uri', resolve_secret_uris=resolve)
+    async def probe(profile, *, credentials, home):
+        assert credentials == {'OPENAI_API_KEY': 'PRIVATE-VAULT-KEY'}
+        return result_record(profile['route'], profile['model'], code='ok', latency_ms=1,
+                             identifier=profile['id'], kind='connection_test')
+    monkeypatch.setattr(probes, 'run_connection_test', probe)
+    assert _bridge_main() == 0
+    output = capsys.readouterr().out
+    assert json.loads(output)['result']['status'] == 'success'
+    assert 'PRIVATE-VAULT-KEY' not in output
+
+
+def test_owner_confirmation_api_preserves_explicit_consent_and_hides_nonce(server):
+    import asyncio
+    import time
+    from kiro_unified.hook_confirmations import request_confirmation, list_pending
+    home = server[1].home
+    outcome = []
+    async def queued():
+        outcome.append(await request_confirmation(home, '00000000-0000-4000-8000-000000000001',
+                      'preToolUse', 0, {'type': 'command', 'command': 'exit 0', 'confirm': True}, timeout=5))
+    thread = threading.Thread(target=lambda: asyncio.run(queued()), daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 3
+    while not list_pending(home) and time.monotonic() < deadline:
+        time.sleep(.01)
+    status, body, _ = request(server, '/api/confirmations')
+    assert status == 200
+    pending = json.loads(body)['pending']
+    assert len(pending) == 1
+    assert b'nonce' not in body and b'digest' not in body
+    payload = {'id': pending[0]['id'], 'approved': True}
+    assert request(server, '/api/confirmations/resolve', payload=payload,
+                   headers={'X-CSRF-Token': 'wrong'})[0] == 403
+    assert list_pending(home)  # Reading the queue or generic auth never grants it.
+    assert request(server, '/api/confirmations/resolve', payload=payload)[0] == 200
+    thread.join(timeout=5)
+    assert outcome == [True] and not list_pending(home)

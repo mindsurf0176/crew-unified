@@ -79,4 +79,15 @@ new credential provisioning or silent fallback occurs on page load.
 
 Capture desktop1440 and mobile390 screenshots, compare to this lock, and exercise
 add/edit/select/diagnose/preview/apply errors with synthetic temporary profiles.
-Never mutate the working Crew account/config or run actual auth during QA.
+Synthetic browser QA must not mutate the working Crew account/config or run actual auth.
+Explicitly requested live acceptance uses bounded requests and isolated workspaces.
+
+## Connection acceptance and activity extension
+
+Keep the existing reference lock. The first-connection checklist borrows the
+progressive flow from the OpenCodex setup reference; it reflects saved, tested,
+prepared and applied state independently. Test is an explicit per-connection action
+with a one-request allowance/credit notice. The Activity view uses a semantic table
+and actual local metadata, following the operational density of the reference's
+request log. Tokens remain unavailable when the provider does not report them; no
+cost is invented. Mint can mark an observed successful test with its timestamp.

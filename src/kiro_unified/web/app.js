@@ -15,6 +15,7 @@
     overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     connections: '<path d="m9 15 6-6M8 17l-1 1a4.24 4.24 0 0 1-6-6l4-4a4.24 4.24 0 0 1 6 0m2-1 1-1a4.24 4.24 0 0 1 6 6l-4 4a4.24 4.24 0 0 1-6 0" transform="translate(1 0)"/>',
     models: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
+    activity: '<path d="M4 5h16M4 12h16M4 19h10"/>',
     diagnostics: '<path d="M4 4v16h16M7 13l4-5 4 8 5-10"/>',
     shield: '<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8.5 11.5 2.5 2.5 4.5-5"/>',
     star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/>',
@@ -32,6 +33,11 @@
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
   let state = null;
   let preview = null;
+  let activityData = null;
+  let antigravityCatalog = null;
+  let confirmationTimer;
+  let confirmationFingerprint = '';
+  const confirmationsPanel = $('#hook-confirmations');
   let running = false;
   let focusReturn = null;
   let toastTimer;
@@ -58,7 +64,7 @@
   const routeCheck = (route) => state?.diagnostics?.providers?.find((item) => item.route === route);
   const badge = (label, type='') => `<span class="badge ${type}">${type === 'mint' ? '<span class="dot"></span>' : ''}${esc(label)}</span>`;
   const logo = (route) => `<span class="provider-logo" aria-hidden="true">${provider(route).letter}</span>`;
-  const page = () => ['overview','connections','models','diagnostics'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+  const page = () => ['overview','connections','models','diagnostics','activity'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
   function notify(message, error=false) {
     const announcement = $('#announcement');
     clearTimeout(toastTimer);
@@ -87,12 +93,16 @@
     }
     return data;
   }
+  const timestamp = (value) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? 'Unknown' : date.toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}); };
   function heading(title, description, action='') {
     return `<div class="page-heading"><div><p class="eyebrow">MODEL WORKSPACE</p><h1>${title}</h1><p>${description}</p></div>${action}</div>`;
   }
   function ownerGate(message='Open the dashboard from the terminal that started it.') {
     if (dialog.open) dialog.close();
     state = null;
+    clearTimeout(confirmationTimer);
+    confirmationFingerprint = '';
+    if (confirmationsPanel) { confirmationsPanel.hidden = true; confirmationsPanel.replaceChildren(); }
     preview = null;
     csrfToken = '';
     forgetSession();
@@ -112,9 +122,9 @@
   }
   function connectionTable(limit) {
     const items = limit ? connections().slice(0, limit) : connections();
-    return `<div class="panel table-scroll"><table class="connection-table"><thead><tr><th scope="col">Connection</th><th scope="col" class="model-cell">Model</th><th scope="col" class="status-cell">Local status</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${items.map((item) => {
+    return `<div class="panel table-scroll"><table class="connection-table"><thead><tr><th scope="col">Connection</th><th scope="col" class="model-cell">Model</th><th scope="col" class="status-cell">Connection check</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>${items.map((item) => {
       const check = routeCheck(item.route);
-      return `<tr><td><div class="connection-name">${logo(item.route)}<div><strong>${esc(item.label || provider(item.route).name)} ${item.selected || fullModel(item) === state.selected_model ? '<span class="inline-selected">Selected</span>' : ''}</strong><small>${esc(item.route)} · ${item.route.endsWith('-login') ? 'CLI login' : 'API key'}${item.route.endsWith('-api') && item.key_present ? ' saved' : ''}</small></div></div></td><td class="model-cell"><code>${esc(item.model)}</code></td><td class="status-cell">${check ? badge(check.ready ? 'Local checks passed' : 'Needs setup', check.ready ? 'mint' : 'amber') : badge('Not checked')}</td><td><div class="row-actions"><button class="button" data-action="edit" data-id="${esc(item.id)}" aria-label="Edit ${esc(item.label || item.route)}">Edit</button>${page() === 'connections' ? `<button class="icon-button" data-action="delete" data-id="${esc(item.id)}" aria-label="Delete ${esc(item.label || item.route)}">${icon('trash')}</button>` : ''}</div></td></tr>`;
+      return `<tr><td><div class="connection-name">${logo(item.route)}<div><strong>${esc(item.label || provider(item.route).name)} ${item.selected || fullModel(item) === state.selected_model ? '<span class="inline-selected">Selected</span>' : ''}</strong><small>${esc(item.route)} · ${item.route.endsWith('-login') ? 'CLI login' : 'API key'}${item.route.endsWith('-api') && item.key_present ? ' saved' : ''}</small></div></div></td><td class="model-cell"><code>${esc(item.model)}</code></td><td class="status-cell">${item.latest_test ? badge(item.latest_test.status === 'success' ? 'Test passed' : 'Test failed', item.latest_test.status === 'success' ? 'mint' : 'amber') : check ? badge(check.ready ? 'Local checks passed' : 'Needs setup', check.ready ? 'mint' : 'amber') : badge('Not checked')}</td><td><div class="row-actions"><button class="button" data-action="test-connection" data-id="${esc(item.id)}" aria-label="Test ${esc(item.label || item.route)}">Test</button><button class="button" data-action="edit" data-id="${esc(item.id)}" aria-label="Edit ${esc(item.label || item.route)}">Edit</button>${page() === 'connections' ? `<button class="icon-button" data-action="delete" data-id="${esc(item.id)}" aria-label="Delete ${esc(item.label || item.route)}">${icon('trash')}</button>` : ''}</div></td></tr>`;
     }).join('')}</tbody></table></div>`;
   }
   function overview() {
@@ -126,15 +136,44 @@
     const noModelContent = connections().length
       ? '<p>Select one of your saved connections to choose the model Crew will use.</p><a class="text-link" href="#models">Choose a model →</a>'
       : '<p>Add a connection, then choose the model you want Crew to use.</p>';
-    return heading('Overview', 'Your models, connected to one Crew workspace.', nextAction) +
-      `<div class="overview-grid"><section class="panel panel-pad" aria-label="Selected model"><div class="panel-top"><span class="panel-label">SELECTED CONNECTION</span>${active ? badge('Selected locally','mint') : badge('Needs setup','amber')}</div>${active ? `<div class="selected-model">${logo(active.route)}<div><div class="model-name">${esc(active.label || active.model)}</div><code class="model-route">${esc(fullModel(active))}</code></div></div><div class="selected-footer"><span>${applied ? 'Saved in Crew settings' : 'Not applied to Crew yet'}</span><a class="text-link" href="#models">Manage model ${icon('arrow')}</a></div>` : `<div class="empty-state compact"><span class="empty-icon">${icon('models')}</span><h2>No model selected</h2>${noModelContent}</div>`}</section><section class="panel panel-pad" aria-label="Workspace checks"><div class="panel-top"><span class="panel-label">WORKSPACE CHECKS</span><a href="#diagnostics" class="text-link">Details ${icon('arrow')}</a></div><ul class="check-list"><li><span class="check-icon ${check?.ready ? 'ok' : ''}">${icon(check?.ready ? 'check' : 'circle')}</span>Local prerequisites<span class="check-detail">${check ? check.ready ? 'Passed' : 'Needs setup' : 'Not checked'}</span></li><li><span class="check-icon ${crewReady ? 'ok' : 'warn'}">${icon(crewReady ? 'check' : 'circle')}</span>Crew integration<span class="check-detail">${crewReady ? 'Patch detected' : 'Needs setup'}</span></li><li><span class="check-icon">${icon('circle')}</span>Live authentication<span class="check-detail">Not checked</span></li></ul></section></div>`+
+    return heading('Overview', 'Your models, connected to one Crew workspace.', nextAction) + setupProgress(active) +
+      `<div class="overview-grid"><section class="panel panel-pad" aria-label="Selected model"><div class="panel-top"><span class="panel-label">SELECTED CONNECTION</span>${active ? badge('Selected locally','mint') : badge('Needs setup','amber')}</div>${active ? `<div class="selected-model">${logo(active.route)}<div><div class="model-name">${esc(active.label || active.model)}</div><code class="model-route">${esc(fullModel(active))}</code></div></div><div class="selected-footer"><span>${applied ? 'Saved in Crew settings' : 'Not applied to Crew yet'}</span><a class="text-link" href="#models">Manage model ${icon('arrow')}</a></div>` : `<div class="empty-state compact"><span class="empty-icon">${icon('models')}</span><h2>No model selected</h2>${noModelContent}</div>`}</section><section class="panel panel-pad" aria-label="Workspace checks"><div class="panel-top"><span class="panel-label">WORKSPACE CHECKS</span><a href="#diagnostics" class="text-link">Details ${icon('arrow')}</a></div><ul class="check-list"><li><span class="check-icon ${check?.ready ? 'ok' : ''}">${icon(check?.ready ? 'check' : 'circle')}</span>Local prerequisites<span class="check-detail">${check ? check.ready ? 'Passed' : 'Needs setup' : 'Not checked'}</span></li><li><span class="check-icon ${crewReady ? 'ok' : 'warn'}">${icon(crewReady ? 'check' : 'circle')}</span>Crew integration<span class="check-detail">${crewReady ? 'Patch detected' : 'Needs setup'}</span></li><li><span class="check-icon">${icon('circle')}</span>Live model test<span class="check-detail">${active?.latest_test ? active.latest_test.status === 'success' ? 'Passed' : 'Failed' : 'Not checked'}</span></li></ul></section></div>`+
       `<div class="section-heading"><div><h2>Connections <span class="section-count">${connections().length}</span></h2><p>Manage your CLI logins and API connections.</p></div><a class="text-link" href="#connections">View all ${icon('arrow')}</a></div>`+
       (connections().length ? connectionTable(4) : empty()) + policyPath();
+  }
+  function setupProgress(active) {
+    const steps = [
+      ['Save a connection', connections().length > 0],
+      ['Test model access', active?.latest_test?.status === 'success'],
+      ['Prepare Crew', Boolean(state.crew?.ready)],
+      ['Apply your model', Boolean(active && state.crew?.applied_model === fullModel(active))],
+    ];
+    if (steps.every((item) => item[1])) return '';
+    return `<section class="panel setup-progress" aria-label="First connection setup"><div><strong>Finish your first connection</strong><a class="text-link" href="https://github.com/mindsurf0176/crew-unified/blob/main/docs/install.md" target="_blank" rel="noopener noreferrer">Installation guide ↗</a></div><ol>${steps.map(([name,done],index) => `<li class="${done ? 'complete' : ''}"><span aria-hidden="true">${done ? '✓' : index+1}</span>${name}${done ? '<span class="visually-hidden"> completed</span>' : ''}</li>`).join('')}</ol></section>`;
+  }
+  function connectionResults() {
+    const checked = connections().filter((item) => item.latest_test);
+    if (!checked.length) return '<p class="policy-note">Test sends one model request using the selected account. It can consume subscription allowance or API credits.</p>';
+    return `<section class="connection-results" aria-label="Latest model tests">${checked.map((item) => {
+      const result = item.latest_test;
+      return `<div class="notice ${result.status === 'success' ? '' : 'error'}">${icon(result.status === 'success' ? 'check' : 'circle')}<div><strong>${esc(item.label || fullModel(item))}: ${result.status === 'success' ? 'Test passed' : 'Needs attention'}</strong><p>${esc(result.message)}</p><small>${esc(result.checked_at)} · ${Number.isFinite(result.latency_ms) ? `${result.latency_ms} ms` : 'Latency unavailable'}</small></div></div>`;
+    }).join('')}</section>`;
+  }
+  function activity() {
+    const data = activityData;
+    const summary = data?.summary;
+    return heading('Activity','Requests from this local workspace. Prompts, responses and keys are excluded.',`<button class="button run-checks" data-action="activity-refresh">${icon('refresh')} Refresh</button>`)+
+      (!data ? '<div class="panel loading-state" role="status"><span class="spinner"></span> Loading local request records…</div>' : !data.records?.length ? '<section class="panel empty-state"><span class="empty-icon">'+icon('activity')+'</span><h2>No requests recorded</h2><p>Test a connection or send a request through the Unified runtime. Local diagnostics do not create model usage.</p><a class="button" href="#connections">View connections</a></section>' :
+      `<div class="activity-summary"><div class="panel panel-pad"><span class="panel-label">REQUESTS</span><strong>${Number(summary?.requests || 0)}</strong></div><div class="panel panel-pad"><span class="panel-label">SUCCEEDED / FAILED</span><strong>${Number(summary?.successes || 0)} / ${Number(summary?.failures || 0)}</strong></div><div class="panel panel-pad"><span class="panel-label">REPORTED TOKENS</span><strong>${summary?.total_tokens == null ? 'Unavailable' : Number(summary.total_tokens).toLocaleString()}</strong><p>${Number(summary?.usage_known_requests || 0)} requests reported token usage. Costs are not estimated.</p></div></div><div class="panel table-scroll"><table class="connection-table activity-table"><thead><tr><th>Time</th><th>Model</th><th>Result</th><th>Latency</th><th>Tokens</th></tr></thead><tbody>${data.records.map((record) => `<tr><td><time>${esc(timestamp(record.checked_at || record.timestamp || ''))}</time></td><td><code>${esc(record.route)}/${esc(record.model)}</code></td><td>${badge(record.status === 'success' ? 'Passed' : 'Failed',record.status === 'success' ? 'mint' : 'amber')}<small>${esc(record.message || record.code || '')}</small></td><td>${Number.isFinite(record.latency_ms) ? record.latency_ms+' ms' : '—'}</td><td>${record.usage?.total_tokens == null ? 'Unavailable' : Number(record.usage.total_tokens).toLocaleString()}</td></tr>`).join('')}</tbody></table></div>`);
+  }
+  async function loadActivity() {
+    try { activityData = await api('/api/activity'); render(); }
+    catch (failure) { if (state) content.innerHTML = heading('Activity unavailable',failure.message)+`<button class="button" data-action="activity-refresh">Try again</button>`; }
   }
   function connectionPage() {
     return heading('Connections', 'Bring your own account. Choose CLI login or an existing API key.', addButton())+
       `<div class="notice">${icon('shield')}<div>Saved profiles are local configuration.<p>Saving a connection does not validate authentication, spend API credits, or update Crew settings.</p></div></div>`+
-      (connections().length ? connectionTable() : empty());
+      (connections().length ? connectionTable() + connectionResults() : empty());
   }
   function applyPanel() {
     const crew = state.crew || {};
@@ -151,8 +190,36 @@
     const report = state.diagnostics;
     return heading('Diagnostics','Read-only local checks. No sign-in or paid inference runs.',`<button class="button primary run-checks" data-action="diagnose">${icon('refresh')} Run checks</button>`)+
       `<div class="notice">${icon('circle')}<div>Live auth not checked.<p>A CLI version or a saved key does not prove account access. These checks do not contact a model provider.</p></div></div>`+
-      (report ? `<section class="panel diagnostic-list" aria-label="Local diagnostic results">${(report.providers || []).map((item) => `<div class="diagnostic-item"><span class="check-icon ${item.ready ? 'ok' : 'warn'}">${icon(item.ready ? 'check' : 'circle')}</span><div><strong>${esc(item.route)}</strong><p>${esc(item.note || 'No details returned.')}</p></div>${badge(item.ready ? 'Local checks passed' : 'Needs setup',item.ready ? 'mint' : 'amber')}</div>`).join('') || '<div class="empty-state compact"><h2>No provider results</h2><p>The local server returned no provider checks.</p></div>'}</section><details class="diagnostic-details"><summary>View full local report</summary><pre class="diagnostic-json">${esc(JSON.stringify(report,null,2))}</pre></details>` : `<div class="panel empty-state"><span class="empty-icon">${icon('diagnostics')}</span><h2>No checks run yet</h2><p>Check installed CLI compatibility, local key presence, and Crew registration. Your credentials are never displayed.</p><button class="button" data-action="diagnose">${icon('refresh')} Run local checks</button></div>`);
+      antigravityPanel(report?.antigravity) + (report ? `<section class="panel diagnostic-list" aria-label="Local diagnostic results">${(report.providers || []).map((item) => `<div class="diagnostic-item"><span class="check-icon ${item.ready ? 'ok' : 'warn'}">${icon(item.ready ? 'check' : 'circle')}</span><div><strong>${esc(item.route)}</strong><p>${esc(item.note || 'No details returned.')}</p></div>${badge(item.ready ? 'Local checks passed' : 'Needs setup',item.ready ? 'mint' : 'amber')}</div>`).join('') || '<div class="empty-state compact"><h2>No provider results</h2><p>The local server returned no provider checks.</p></div>'}</section><details class="diagnostic-details"><summary>View full local report</summary><pre class="diagnostic-json">${esc(JSON.stringify(report,null,2))}</pre></details>` : `<div class="panel empty-state"><span class="empty-icon">${icon('diagnostics')}</span><h2>No checks run yet</h2><p>Check installed CLI compatibility, local key presence, and Crew registration. Your credentials are never displayed.</p><button class="button" data-action="diagnose">${icon('refresh')} Run local checks</button></div>`);
   }
+  function antigravityPanel(check) {
+    return `<section class="panel panel-pad antigravity-panel"><div class="panel-top"><span class="panel-label">ANTIGRAVITY SUBSCRIPTION</span>${badge(check?.installed ? 'CLI detected' : 'Compatibility check required', 'amber')}</div><h2>Use your existing Google subscription</h2><p>The current official CLI has no verified inference-only connection for this harness. Model catalog access is separate from safe tool isolation. API billing is never enabled as a fallback.</p>${check?.version ? `<p>Installed CLI: <code>${esc(check.version)}</code></p>` : ''}<button class="button" data-action="antigravity-models">Check official model catalog</button><a class="text-link" href="https://github.com/mindsurf0176/crew-unified/blob/main/docs/antigravity.md" target="_blank" rel="noopener noreferrer">Connection limits ↗</a>${antigravityCatalog ? `<div class="catalog-result"><p>${esc(antigravityCatalog.note)}</p>${antigravityCatalog.models?.length ? `<ul>${antigravityCatalog.models.map((model) => `<li><code>${esc(model)}</code></li>`).join('')}</ul>` : '<p>No model catalog could be verified. Complete sign-in using the official Antigravity CLI.</p>'}</div>` : ''}</section>`;
+  }
+  async function pollConfirmations() {
+    clearTimeout(confirmationTimer);
+    if (!state || !confirmationsPanel) return;
+    try {
+      const data = await api('/api/confirmations');
+      if (!state) return;
+      const fingerprint = JSON.stringify(data.pending || []);
+      if (fingerprint === confirmationFingerprint) return;
+      confirmationFingerprint = fingerprint;
+      confirmationsPanel.hidden = !data.pending?.length;
+      confirmationsPanel.innerHTML = (data.pending || []).map((item) => `<div class="panel panel-pad hook-confirmation"><p class="eyebrow">EXPLICIT CONFIRMATION REQUIRED</p><h2>${esc(item.entry?.name || item.event)} hook</h2><p>This configured hook is waiting. Existing tool auto-approval does not answer it.</p><pre>${esc(item.entry?.command || item.entry?.prompt || JSON.stringify(item.entry))}</pre><p class="policy-note">Session ${esc(item.session_id)} · Expires ${esc(timestamp(item.expires_at*1000))}</p><div class="row-actions"><button class="button" data-hook-id="${esc(item.id)}" data-approve="false">Reject</button><button class="button primary" data-hook-id="${esc(item.id)}" data-approve="true">Allow this hook once</button></div></div>`).join('');
+    } catch (failure) { if (failure.status !== 401) confirmationsPanel.dataset.status = 'unavailable'; }
+    finally { if (state) confirmationTimer = setTimeout(pollConfirmations,4000); }
+  }
+  confirmationsPanel?.addEventListener('click',async (event) => {
+    const button = event.target.closest('[data-hook-id]');
+    if (!button || button.disabled) return;
+    const panel = button.closest('.hook-confirmation');
+    panel.querySelectorAll('button').forEach((control) => { control.disabled = true; });
+    try {
+      await api('/api/confirmations/resolve',{id:button.dataset.hookId,approved:button.dataset.approve === 'true'});
+      notify(button.dataset.approve === 'true' ? 'This hook was approved once.' : 'Hook rejected.');
+      await pollConfirmations();
+    } catch (failure) { notify(failure.message,true); panel.querySelectorAll('button').forEach((control) => { control.disabled = false; }); }
+  });
   function render() {
     if (!state) return;
     const current = page();
@@ -160,14 +227,19 @@
       if (link.dataset.page === current) link.setAttribute('aria-current','page');
       else link.removeAttribute('aria-current');
     });
+    if (window.innerWidth <= 760) {
+      const navigation = $('.navigation');
+      const activeLink = navigation?.querySelector('[aria-current=page]');
+      if (navigation && activeLink) navigation.scrollLeft = activeLink.offsetLeft - navigation.offsetLeft - (navigation.clientWidth-activeLink.clientWidth)/2;
+    }
     $('#breadcrumb-page').textContent = current[0].toUpperCase()+current.slice(1);
     $('#connection-count').textContent = connections().length;
     $('#version').textContent = state.version ? `v${state.version}` : 'Crew Unified';
     document.title = `${current[0].toUpperCase()+current.slice(1)} · Crew Unified`;
-    content.innerHTML = ({overview,connections:connectionPage,models,diagnostics})[current]();
+    content.innerHTML = ({overview,connections:connectionPage,models,diagnostics,activity})[current]();
     content.setAttribute('aria-busy','false');
   }
-  async function refresh() { state = await api('/api/state'); render(); }
+  async function refresh() { state = await api('/api/state'); render(); if (page() === 'activity') await loadActivity(); }
   function routeFromForm() {
     const family = form.elements.provider.value;
     return form.elements.auth.value === 'login' ? `${family}-login` : {codex:'openai-api',claude:'anthropic-api',gemini:'gemini-api'}[family];
@@ -263,6 +335,7 @@
     if (action === 'reload') { location.reload(); return; }
     if (action === 'add') { openConnection(); return; }
     if (action === 'edit') { openConnection(id); return; }
+    if (action === 'test-connection' && !window.confirm('Send one model test request using this connection? This can use your subscription allowance or API credits. No tools or workspace files are sent.')) return;
     if (action === 'delete' && !window.confirm('Delete this saved connection? This does not sign out of the provider or change Crew settings.')) return;
     running = true;
     button.disabled = true;
@@ -270,7 +343,18 @@
     button.textContent = action === 'diagnose' ? 'Checking…' : action === 'apply' ? 'Applying…' : 'Working…';
     content.setAttribute('aria-busy','true');
     try {
-      if (action === 'select' || action === 'delete') {
+      if (action === 'antigravity-models') {
+        antigravityCatalog = await api('/api/antigravity/models',{});
+        render();
+        notify('Official catalog check finished. No model inference was sent.');
+      } else if (action === 'test-connection') {
+        const result = await api('/api/connections/test',{id,confirm:true});
+        activityData = null;
+        await refresh();
+        notify(result.message || (result.status === 'success' ? 'Model test passed.' : 'Model test failed.'),result.status !== 'success');
+      } else if (action === 'activity-refresh') {
+        await loadActivity();
+      } else if (action === 'select' || action === 'delete') {
         state = await api(`/api/connections/${action}`,{id});
         preview = null;
         render();
@@ -295,7 +379,7 @@
     } catch (failure) { notify(failure.message,true); }
     finally { running = false; content.setAttribute('aria-busy','false'); if (button.isConnected) { button.disabled = false; button.innerHTML = previousText; } }
   });
-  window.addEventListener('hashchange',() => { render(); $('#main').focus({preventScroll:true}); });
+  window.addEventListener('hashchange',() => { render(); if (state && page() === 'activity') loadActivity(); $('#main').focus({preventScroll:true}); });
   async function start() {
     if (startupAccess) {
       try {
@@ -315,6 +399,7 @@
     }
     if (!sessionToken || !csrfToken) { ownerGate(); return; }
     await refresh();
+    pollConfirmations();
     if (!sessionStorageAvailable) notify('Browser session storage is unavailable. After a reload, restart the dashboard and open its new private startup page.');
   }
   start().catch((failure) => {

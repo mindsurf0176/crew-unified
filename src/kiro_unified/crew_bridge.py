@@ -48,8 +48,9 @@ class CrewBridge:
                 try:
                     pointer = json.loads((home / 'live_target.json').read_text(encoding='utf-8'))
                     checkout = Path(pointer['checkout'])
-                    candidate = checkout / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-                    if candidate.is_file():
+                    setup_python = pointer.get('setup_python')
+                    candidate = Path(setup_python) if isinstance(setup_python, str) and setup_python else checkout / '.venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+                    if candidate.is_absolute() and candidate.is_file():
                         self.python, self.source = candidate, checkout / 'src'
                 except (OSError, ValueError, KeyError, TypeError):
                     pass
@@ -64,13 +65,14 @@ class CrewBridge:
         request = json.dumps({'operation': operation, 'home': str(self.home), **payload})
         try:
             result = subprocess.run([str(self.python), str(Path(__file__).resolve()), '--bridge'],
-                                    input=request, capture_output=True, text=True, encoding='utf-8', timeout=20, env=env)
+                                    input=request, capture_output=True, text=True, encoding='utf-8', timeout=80 if operation == 'test_connection' else 20, env=env)
             value = json.loads(result.stdout) if result.returncode == 0 else None
             if not isinstance(value, dict) or not value.get('ok'):
                 raise ValueError
             return value
         except (OSError, ValueError, subprocess.SubprocessError):
-            raise ValueError('Crew bridge is unavailable. Verify the patched Crew environment; no login or inference was attempted.') from None
+            note = 'The connection test could not complete. Check the Crew environment; the request may have reached the provider.' if operation == 'test_connection' else 'Crew bridge is unavailable. Verify the patched Crew environment; no login or inference was attempted.'
+            raise ValueError(note) from None
 
     def status(self) -> dict:
         try:
@@ -89,6 +91,24 @@ class CrewBridge:
         name = 'crew-unified-' + identifier
         self._call('save_key', name=name, key=key)
         return 'secret://' + name
+
+    def test_connection(self, profile: dict) -> dict:
+        from kiro_unified.connection_tests import run_connection_test, validate_connection
+        from kiro_unified.activity import result_record
+        import asyncio
+        import time
+        route, model = validate_connection(profile)
+        started = time.monotonic()
+        try:
+            if self.python is not None or profile.get('vault_ref'):
+                return self._call('test_connection', profile=profile)['result']
+            # Official CLI login/environment keys need no host bootstrap. A saved
+            # vault reference is resolved only inside the Crew interpreter above.
+            return asyncio.run(run_connection_test(profile, home=self.home))
+        except (OSError, ValueError):
+            return result_record(route, model, code='setup_required',
+                                 latency_ms=round((time.monotonic() - started) * 1000),
+                                 identifier=profile.get('id'), kind='connection_test')
 
     def _read_snapshot(self) -> tuple[dict, bytes]:
         _refuse_controlled_overlay(self.home)
@@ -154,6 +174,28 @@ def _bridge_main() -> int:
         from kiro_crew.secrets.vault import SecretVault
         if ACP_BACKEND_UNIFIED != 'unified':
             raise ValueError
+        if request['operation'] == 'test_connection':
+            import asyncio
+            from kiro_unified.connection_tests import run_connection_test, validate_connection
+            from kiro_crew.config import KiroCrewConfig
+            from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
+            profile, home = request['profile'], Path(request['home'])
+            route, _ = validate_connection(profile)
+            names = {KEY_ENV[route]} if route in KEY_ENV else set()
+            if route == 'gemini-api':
+                names.add('GOOGLE_API_KEY')
+            mapping = getattr(KiroCrewConfig.load().agent, 'unified_env', {})
+            selected = {name: value for name, value in mapping.items() if name in names}
+            if profile.get('vault_ref'):
+                if route not in KEY_ENV:
+                    raise ValueError
+                selected = {KEY_ENV[route]: profile['vault_ref']}
+            if any(not isinstance(value, str) or not value.startswith('secret://') for value in selected.values()):
+                raise ValueError
+            credentials, _ = resolve_secret_uris(selected, home, subject='crew-unified connection test')
+            result = asyncio.run(run_connection_test(profile, credentials=credentials, home=home))
+            print(json.dumps({'ok': True, 'result': result}, ensure_ascii=True, allow_nan=False))
+            return 0
         if request['operation'] == 'save_key':
             name, key = request['name'], request['key']
             import re

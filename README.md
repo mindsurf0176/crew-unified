@@ -8,6 +8,21 @@ validated decisions. The first integration targets Kiro Crew **0.13.1** on macOS
 Native Windows dashboard/CLI support is available; see [Windows setup and limits](docs/windows.md).
 It is not an official Kiro product and does not require OpenCodex.
 
+## Install an isolated Crew environment
+
+With [uv](https://docs.astral.sh/uv/) installed:
+
+```sh
+uvx --python 3.12 --from git+https://github.com/mindsurf0176/crew-unified.git crew-unified setup --root /your/development/crew-unified --model openai-api/your-model --install
+```
+
+Setup fetches the pinned source, applies the bundled patch, builds the frontend,
+checks the OS sandbox and prepares a separate home with reversible settings.
+For Codex login add `--build-codex`, or select your inference-only executable with
+`--codex-bin`. Existing Rust/Python/Node prerequisites are documented in the
+[installation and removal guide](docs/install.md). Windows complete-host setup
+uses the [WSL2 wrapper](docs/windows.md); the native management UI remains available.
+
 ## Local connection dashboard
 
 ```sh
@@ -16,7 +31,9 @@ uv run crew-unified dashboard
 
 The command opens an owner-only startup page and then your local dashboard. Add a
 Codex, Claude or Gemini CLI/API connection, select a model, preview the changes,
-and explicitly apply them to an existing Unified Crew installation. The Star on
+and explicitly apply them to a Unified Crew installation. Test a connection with
+one confirmed model request, inspect private request/token records and answer
+confirmation-required hooks in the dashboard. The Star on
 GitHub button opens this repository; you decide whether to star it.
 
 ![Crew Unified local dashboard](assets/dashboard.png)
@@ -78,9 +95,17 @@ session restore, compact, steer and cancellation use the common execution path.
 Reasoning effort is passed only where the selected connector supports it.
 Host-owned persistence keeps saved state outside the tool runtime's writable area.
 
-This is not a claim of complete KAS parity. Image input, arbitrary named permission
-bundles and some hook/permission forms remain unsupported. Unknown restrictive
+This is not a claim of complete KAS parity. Image input is supported on the three APIs, Codex and Claude login transports.
+Named permission policies use an explicit private host catalog; command, agent and
+confirmation-required hooks share the same policy. Unsupported Gemini CLI image
+loading and opaque KAS presets are refused explicitly. Unknown restrictive
 settings fail explicitly. See the [support matrix](docs/support-matrix.md).
+
+The current Antigravity subscription CLI can expose its signed-in model catalog,
+but a safe inference-only transport has not been verified. It is not silently
+replaced with Gemini API billing. See [Antigravity compatibility](docs/antigravity.md).
+
+[Image and policy coverage](docs/parity.md) · [Connection tests and activity](docs/observability.md)
 
 ## Reference and development
 

@@ -85,3 +85,13 @@ walkthrough, provider entitlement and a fresh Crew desktop installation.
 References: [Python Windows asyncio limitations](https://docs.python.org/3/library/asyncio-platforms.html#windows),
 [Windows job objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects),
 [Windows access control lists](https://learn.microsoft.com/en-us/windows/win32/secauthz/access-control-lists).
+
+## Automated isolated WSL2 setup
+
+From a Crew Unified source checkout, `crew-unified setup --wsl Ubuntu --model
+openai-api/your-model --install` performs the pinned integration inside an
+existing WSL2 distribution. It verifies the kernel and then the actual Crew
+sandbox preflight. Python 3.12+, Git, Node22.12/npm must be installed inside Linux.
+Use `--wsl-root /home/you/crew-unified` for its dedicated root. Codex accepts
+`--build-codex` or an explicit Linux `--wsl-codex-bin`; no Windows executable is
+silently run as a Linux adapter. See [isolated setup and field-preserving removal](install.md).

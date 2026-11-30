@@ -40,7 +40,7 @@ class AgentSpec:
     permissions: dict = field(default_factory=dict)
 
 
-_EVENTS = frozenset({"preToolUse", "postToolUse", "userPromptSubmit", "agentSpawn", "stop"})
+_EVENTS = frozenset({"preToolUse", "postToolUse", "userPromptSubmit", "agentSpawn", "stop", "sessionEnd", "preTaskExec", "postTaskExec", "postFileCreate", "postFileSave", "manual"})
 _ALIASES = {"shell": "execute_bash", "read": "fs_read", "write": "fs_write", "subagent": "use_subagent"}
 _BUILTINS = frozenset({"execute_bash", "fs_read", "fs_write", "glob", "grep", "web_fetch", "web_search", "use_subagent", "code", "introspect", "session", "report", "tool_search"})
 _READ_TOOLS = frozenset({"fs_read", "glob", "grep", "code", "web_fetch", "web_search", "tool_search", "introspect"})
@@ -91,11 +91,13 @@ def _permissions(value: Any) -> list[dict]:
     return out
 
 
-def _permission_glob(pattern: str, resource: str, *, path: bool = False) -> bool:
+def _permission_glob(pattern: str, resource: str, *, path: bool = False, fold: bool | None = None) -> bool:
     if pattern in {"*", "**"}:
         return True
     if not path:
         return fnmatch.fnmatchcase(resource, pattern)
+    if fold is True or (fold is None and os.name == 'nt'):
+        pattern, resource = pattern.casefold(), resource.casefold()
     parts, names = pattern.split("/"), resource.split("/")
     if len(parts) > 128 or len(names) > 128:
         raise PolicyError("Permission path exceeds matching depth limit")
@@ -117,27 +119,39 @@ def _hook_object(value: Any) -> dict:
     if not isinstance(value, list) or len(value) > 128:
         raise PolicyError("hooks must be an event object or at most 128 Kiro hook documents")
     triggers = {"pretooluse": "preToolUse", "posttooluse": "postToolUse",
-                "userpromptsubmit": "userPromptSubmit", "sessionstart": "agentSpawn", "stop": "stop"}
+                "userpromptsubmit": "userPromptSubmit", "sessionstart": "agentSpawn", "stop": "stop",
+                "sessionend": "sessionEnd", "pretaskexec": "preTaskExec", "posttaskexec": "postTaskExec",
+                "postfilecreate": "postFileCreate", "postfilesave": "postFileSave", "manual": "manual"}
     out: dict[str, list] = {}
     for item in value:
         doc = _object(item, "hook document")
         if set(doc) - {"name", "description", "enabled", "confirm", "trigger", "action", "matcher", "timeout"}:
             raise PolicyError("Unsupported Kiro hook document option")
+        if 'enabled' in doc and not isinstance(doc['enabled'], bool):
+            raise PolicyError('Hook enabled must be a boolean')
         if doc.get("enabled") is False:
             continue
-        if doc.get("confirm") is True:
-            raise PolicyError("Hook requires explicit confirmation and cannot run automatically")
+        if 'confirm' in doc and not isinstance(doc['confirm'], bool):
+            raise PolicyError('Hook confirm must be a boolean')
         event = triggers.get(str(doc.get("trigger", "")).lower())
         if not event:
             raise PolicyError("This Kiro hook trigger has no common-runtime equivalent")
         action = _object(doc.get("action"), "hook action")
-        if action.get("type") != "command" or set(action) - {"type", "command"}:
-            raise PolicyError("Only Kiro command hook actions are supported by the common runtime")
+        kind = action.get('type')
+        field = 'command' if kind == 'command' else 'prompt'
+        if kind not in {'command', 'agent'} or set(action) != {'type', field}:
+            raise PolicyError('Hook actions must contain an exact command or agent prompt')
         timeout = doc.get("timeout", 10)
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-            raise PolicyError("Hook timeout must be numeric")
-        out.setdefault(event, []).append({"command": action.get("command"),
-            "matcher": doc.get("matcher") or "*", "timeout_ms": timeout * 1000})
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+            raise PolicyError('Kiro hook document timeout must be a positive integer number of seconds')
+        entry = {field: action.get(field), 'matcher': doc.get('matcher') or '*', 'timeout_ms': timeout * 1000}
+        if kind == 'agent':
+            entry['type'] = 'agent'
+        if doc.get('confirm') is True:
+            entry['confirm'] = True
+        if doc.get('name') is not None:
+            entry['name'] = doc['name']
+        out.setdefault(event, []).append(entry)
     return out
 
 
@@ -334,11 +348,15 @@ class Policy:
                 if excludes:
                     covered = False
             else:
-                def scoped(pattern, candidate):
+                def scoped(pattern, candidate, *, exclusion=False):
                     if pattern in {"*", "**"}:
                         return True
-                    return _permission_glob(self._path(pattern).as_posix() if path else pattern, candidate, path=path)
-                covered = any((not matches or any(scoped(p, candidate) for p in matches)) and not any(scoped(p, candidate) for p in excludes) for candidate in resources)
+                    # Darwin commonly uses case-insensitive APFS. Fold deny/ask
+                    # matches conservatively, while never widening their excludes
+                    # (which would weaken a deny on a case-sensitive volume).
+                    fold = os.name == 'nt' or (sys.platform == 'darwin' and rule['effect'] in {'deny', 'ask'} and not exclusion)
+                    return _permission_glob(self._path(pattern).as_posix() if path else pattern, candidate, path=path, fold=fold)
+                covered = any((not matches or any(scoped(p, candidate) for p in matches)) and not any(scoped(p, candidate, exclusion=True) for p in excludes) for candidate in resources)
             if covered:
                 effects.add(rule["effect"])
         return "deny" if "deny" in effects else "ask" if "ask" in effects else "allow" if "allow" in effects else "ask"
@@ -395,9 +413,15 @@ class Policy:
             checked = []
             for item in entries:
                 values = _object(item, f"hooks.{event}")
-                if set(values) - {"command", "matcher", "timeout_ms"}:
+                if set(values) - {'command', 'prompt', 'type', 'matcher', 'timeout_ms', 'confirm', 'name'}:
                     raise PolicyError(f"Unsupported hook option for {event}")
-                command = values.get("command")
+                kind = values.get('type', 'command')
+                if kind not in {'command', 'agent'}:
+                    raise PolicyError(f'Unsupported hook action for {event}')
+                field = 'command' if kind == 'command' else 'prompt'
+                if ('prompt' if kind == 'command' else 'command') in values:
+                    raise PolicyError('A hook cannot carry both a command and an agent prompt')
+                command = values.get(field)
                 matcher = values.get("matcher", "*")
                 timeout = values.get("timeout_ms", 10000)
                 if not isinstance(command, str) or not command or len(command) > 16384 or "\x00" in command:
@@ -406,7 +430,15 @@ class Policy:
                     raise PolicyError(f"Invalid hook matcher for {event}")
                 if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 60000:
                     raise PolicyError(f"Invalid hook timeout for {event}")
-                checked.append({"command": command, "matcher": matcher, "timeout_ms": timeout})
+                entry = {field: command, 'matcher': matcher, 'timeout_ms': timeout}
+                if kind == 'agent':entry['type'] = 'agent'
+                if 'confirm' in values:
+                    if not isinstance(values['confirm'], bool):raise PolicyError('Hook confirm must be boolean')
+                    entry['confirm'] = values['confirm']
+                if 'name' in values:
+                    if not isinstance(values['name'], str) or not values['name'] or len(values['name']) > 256:raise PolicyError('Invalid hook name')
+                    entry['name'] = values['name']
+                checked.append(entry)
             normalized[event] = checked
         return normalized
 
@@ -425,7 +457,7 @@ class Policy:
     def _path_matches(self, pattern: str, target: Path, *, denial: bool = False) -> bool:
         rooted = self._path(pattern).as_posix()
         name = target.as_posix()
-        if denial:
+        if denial or os.name == 'nt':
             # Conservative on case-sensitive volumes, essential on the default
             # case-insensitive macOS filesystem where a spelling is not identity.
             rooted, name = rooted.casefold(), name.casefold()
@@ -614,10 +646,15 @@ class Policy:
             prompt = path.read_text(encoding="utf-8")
         return prompt + "\n".join(content)
 
-    async def run_hook(self, event: str, tool: str, arguments: dict, *, result: str = "") -> None:
+    def hook_entries(self, event: str, tool: str) -> list[dict]:
         if event not in _EVENTS:
-            raise PolicyError(f"Unsupported hook event: {event}")
-        entries = [entry for entry in self.hooks.get(event, []) if event not in {"preToolUse", "postToolUse"} or _hook_matches(entry["matcher"], tool)]
+            raise PolicyError(f'Unsupported hook event: {event}')
+        return [entry for entry in self.hooks.get(event, []) if event not in {'preToolUse', 'postToolUse'} or _hook_matches(entry['matcher'], tool)]
+
+    async def run_hook(self, event: str, tool: str, arguments: dict, *, result: str = '', entries: list[dict] | None = None) -> None:
+        entries = self.hook_entries(event, tool) if entries is None else entries
+        if any(entry.get('type') == 'agent' or entry.get('confirm') for entry in entries):
+            raise PolicyError('Agent or confirmation hooks require the common Engine and trusted host admission')
         if not entries:
             return
         from .sandbox import read_only_argv, tool_env

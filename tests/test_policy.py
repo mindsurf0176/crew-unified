@@ -91,8 +91,8 @@ def test_kiro_hook_documents_are_translated_without_losing_enabled_guards(tmp_pa
         {"trigger": "Manual", "enabled": False, "action": {"type": "agent", "prompt": "ignored because disabled"}},
     ]}, name="guard", cwd=str(tmp_path))
     assert resolved.hooks == {"preToolUse": [{"command": "exit 2", "matcher": "fs_write", "timeout_ms": 3000}]}
-    with pytest.raises(PolicyError, match="confirmation"):
-        spec_from_dict({"hooks": [{"trigger": "PreToolUse", "confirm": True, "action": {"type": "command", "command": "true"}}]}, name="guard", cwd=str(tmp_path))
+    confirmed = spec_from_dict({"hooks": [{"trigger": "PreToolUse", "confirm": True, "action": {"type": "command", "command": "true"}}]}, name="guard", cwd=str(tmp_path))
+    assert Policy(confirmed, str(tmp_path)).hooks['preToolUse'][0]['confirm'] is True
 
 
 @pytest.mark.asyncio

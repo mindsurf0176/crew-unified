@@ -20,6 +20,7 @@ import webbrowser
 from . import __version__
 from .catalog import PROVIDERS
 from .crew_bridge import CrewBridge
+from .activity import ActivityStore
 from .dashboard_store import DashboardStore, write_private
 
 REPOSITORY = 'https://github.com/mindsurf0176/crew-unified'
@@ -50,8 +51,10 @@ def open_login(route: str) -> dict:
 
 class Dashboard:
     def __init__(self, home: Path, *, bridge=None, login=None, diagnostics=None, assets=None):
+        self.home = home
         self.store = DashboardStore(home)
         self.bridge = bridge or CrewBridge(home)
+        self.activity = ActivityStore(home)
         self.login = login or open_login
         if diagnostics is None:
             from .diagnostics import doctor
@@ -68,14 +71,31 @@ class Dashboard:
     def state(self) -> dict:
         profile = self.store.read()
         selected = next((c for c in profile['connections'] if c['id'] == profile.get('selected_id')), None)
+        activity = self.activity.snapshot()
+        latest = {}
+        by_id = {c['id']: c for c in profile['connections']}
+        for record in activity['records']:
+            connection = by_id.get(record['id'])
+            if (record['kind'] == 'connection_test' and connection and record['id'] not in latest
+                    and record['route'] == connection['route'] and record['model'] == connection['model']
+                    and record['checked_at'] >= connection.get('updated_at', '')):
+                latest[record['id']] = record
         connections = [{key: c[key] for key in ('id', 'route', 'model', 'label')} |
                        {'key_present': bool(c.get('vault_ref')), 'selected': c['id'] == profile.get('selected_id'),
-                        'live_status': 'live_unverified'} for c in profile['connections']]
+                        'live_status': ('live_verified' if latest[c['id']]['status'] == 'success' else 'live_failed') if c['id'] in latest else 'live_unverified',
+                        'latest_test': latest.get(c['id'])} for c in profile['connections']]
         return {'version': __version__, 'repository_url': REPOSITORY, 'providers': list(PROVIDERS),
                 'selected_model': selected['route'] + '/' + selected['model'] if selected else None,
-                'connections': connections, 'crew': self.bridge.status(), 'diagnostics': self.diagnostics}
+                'connections': connections, 'crew': self.bridge.status(), 'diagnostics': self.diagnostics,
+                'activity': activity['summary']}
 
     def post(self, path: str, payload: dict) -> dict:
+        # Explicit hook decisions must remain responsive during a model test.
+        if path == '/api/confirmations/resolve':
+            from .hook_confirmations import resolve
+            if set(payload) != {'id', 'approved'} or not isinstance(payload['id'], str) or type(payload['approved']) is not bool:
+                raise ValueError('Choose approve or reject for one pending hook.')
+            return resolve(self.home, payload['id'], payload['approved'])
         with self.lock:
             if path == '/api/connections':
                 self.store.save(payload, self.bridge.save_key)
@@ -94,6 +114,21 @@ class Dashboard:
                         profile['selected_id'] = None
                 self.store.write(profile)
                 return self.state()
+            if path == '/api/connections/test':
+                if set(payload) != {'id', 'confirm'} or payload['confirm'] is not True or not isinstance(payload['id'], str):
+                    raise ValueError('Confirm one real provider request before testing a saved connection. API billing may apply.')
+                profile = self.store.read()
+                selected = next((c for c in profile['connections'] if c['id'] == payload['id']), None)
+                if selected is None:
+                    raise ValueError('Connection was not found.')
+                # Bridge returns product-owned metadata only, never the response body.
+                result = self.bridge.test_connection(selected)
+                if not result.get('activity_saved'):
+                    self.activity.append(result)
+                return result
+            if path == '/api/antigravity/models' and not payload:
+                from .antigravity import available_models
+                return available_models()
             if path == '/api/diagnostics/run' and not payload:
                 self.diagnostics = self.diagnose()
                 return self.diagnostics
@@ -165,6 +200,17 @@ def create_server(home: Path, *, port: int = 17840, dashboard: Dashboard | None 
                 if path == '/api/session':
                     if self.require_session():
                         self.reply(200, {'csrf_token': app.csrf})
+                    return
+                if path == '/api/confirmations':
+                    if not self.require_session():
+                        return
+                    from .hook_confirmations import list_pending
+                    self.reply(200, {'pending': list_pending(app.home)})
+                    return
+                if path == '/api/activity':
+                    if not self.require_session():
+                        return
+                    self.reply(200, app.activity.snapshot())
                     return
                 if path == '/api/state':
                     if not self.require_session():

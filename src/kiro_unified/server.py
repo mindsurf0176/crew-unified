@@ -13,6 +13,7 @@ from typing import Any
 import uuid
 
 from .engine import Engine, Tool
+from .messages import canonical_messages, image_payload
 from . import __version__
 from .policy import load_spec, spec_from_dict
 from .providers import Provider, make_provider, parse_action, supported_efforts
@@ -198,7 +199,10 @@ class Server:
             lambda tool, args, call_id: self.approve(session_id, tool, args, call_id),
             lambda update: self.update(session_id, update), read_only=mode_read_only,
             hook=None if self.standalone else lambda event, tool, arguments, result:
-                self._hook(session_id, event, tool, arguments, result), effort=effort)
+                self._hook(session_id, event, tool, arguments, result), effort=effort,
+            confirm_hook=lambda event, index: self.confirm_hook(session_id, event, index),
+            hook_entry=None if self.standalone else lambda event, index, tool, arguments, result:
+                self.run_hook_entry(session_id, event, index, tool, arguments, result))
         catalog = metadata.get('models', [])
         if not isinstance(catalog, list) or len(catalog) > 200:
             raise RpcError('The configured model catalog must be a bounded list.')
@@ -229,6 +233,24 @@ class Server:
             await engine.close()
             raise
 
+    async def run_hook_entry(self, session_id: str, event: str, index: int,
+                             tool: str, arguments: dict, result: str) -> None:
+        assert self.peer
+        response = await self.peer.request('_kiro_unified/hook/command', {
+            'sessionId': session_id, 'event': event, 'index': index,
+            'tool': tool, 'arguments': arguments, 'result': result}, timeout=90)
+        if not isinstance(response, dict) or response.get('ok') is not True:
+            raise RpcError('Crew did not confirm the selected configured hook completed.')
+
+    async def confirm_hook(self, session_id: str, event: str, index: int) -> bool:
+        assert self.peer
+        try:
+            response = await self.peer.request('_kiro_unified/hook/confirm', {
+                'sessionId': session_id, 'event': event, 'index': index}, timeout=300)
+        except (RpcError, TimeoutError):
+            return False
+        return isinstance(response, dict) and response.get('granted') is True and response.get('user_confirmed') is True
+
     async def _hook(self, session_id: str, event: str, tool: str, arguments: dict, result: str) -> None:
         assert self.peer
         try:
@@ -243,7 +265,7 @@ class Server:
     async def dispatch(self, method: str, params: dict) -> dict:
         if method == 'initialize':
             return {'protocolVersion': 1, 'agentInfo': {'name': 'kiro-unified', 'version': __version__},
-                'agentCapabilities': {'loadSession': True, 'promptCapabilities': {'embeddedContext': True},
+                'agentCapabilities': {'loadSession': True, 'promptCapabilities': {'embeddedContext': True, 'image': True},
                                       'mcpCapabilities': {'http': True, 'sse': False}}, 'authMethods': []}
         if method == 'authenticate':
             return {}
@@ -272,11 +294,19 @@ class Server:
                 task.cancel()
             return {}
         if method in {'_session/steer', 'session/steer'}:
-            text = self._text(params.get('prompt') or params.get('message') or params.get('content') or [])
-            if not text:
+            text, images = self._prompt(params.get('prompt') or params.get('message') or params.get('content') or [])
+            if not text and not images:
                 return {}
-            engine.steering.append(text)
+            engine.steering.append({'role': 'user', 'content': text, 'images': images} if images else text)
             await self.update(session_id, {'sessionUpdate': 'steering_queued', 'content': text})
+            return {}
+        if method == 'session/run_hook':
+            if session_id in self.active:
+                raise RpcError('Wait for the running turn before running manual hooks.')
+            if set(params) - {'sessionId'}:
+                raise RpcError('Manual hooks accept no model-supplied commands or arguments.')
+            engine._agent_hook_budget = 8
+            await engine.run_hook('manual', '', {})
             return {}
         if method == '_session/steer/clear':
             engine.steering.clear()
@@ -318,14 +348,14 @@ class Server:
         if method == 'session/prompt':
             if session_id in self.active:
                 raise RpcError('A prompt is already running.')
-            text = self._text(params.get('prompt') or [])
-            if text.strip() == '/compact':
+            text, images = self._prompt(params.get('prompt') or [])
+            if not images and text.strip() == '/compact':
                 await engine.compact()
                 await self.save(session_id)
                 await self.update(session_id, {'sessionUpdate': 'agent_message_chunk',
                     'content': {'type': 'text', 'text': 'Conversation compacted. Kiro settings retained.'}})
                 return {'stopReason': 'end_turn'}
-            task = asyncio.create_task(engine.turn(text))
+            task = asyncio.create_task(engine.turn(text, images=images))
             self.active[session_id] = task
             try:
                 await task
@@ -341,27 +371,48 @@ class Server:
         raise RpcError('Method not supported: ' + method)
 
     @staticmethod
-    def _text(blocks: Any) -> str:
+    def _prompt(blocks: Any) -> tuple[str, list[dict]]:
         if isinstance(blocks, str):
-            return blocks
-        if not isinstance(blocks, list):
-            raise RpcError('Prompt content must be text blocks.')
-        result = []
+            blocks = [{'type': 'text', 'text': blocks}]
+        if not isinstance(blocks, list) or len(blocks) > 1024:
+            raise RpcError('Prompt content must be a bounded list of text/image blocks.')
+        result, images = [], []
         for block in blocks:
             if not isinstance(block, dict):
-                raise RpcError('This model connection currently accepts text content only.')
-            if block.get('type') == 'text':
-                result.append(str(block.get('text', '')))
-            elif block.get('type') == 'resource' and isinstance(block.get('resource'), dict):
+                raise RpcError('Malformed prompt content block.')
+            kind = block.get('type')
+            if kind == 'text' and isinstance(block.get('text'), str):
+                result.append(block['text'])
+            elif kind == 'image':
+                try:
+                    images.append(image_payload({'mimeType': block.get('mimeType'), 'data': block.get('data')}))
+                except ValueError as error:
+                    raise RpcError(str(error)) from None
+            elif kind == 'resource' and isinstance(block.get('resource'), dict):
                 resource = block['resource']
                 if not isinstance(resource.get('text'), str):
-                    raise RpcError('The attached resource needs text content for this connection.')
+                    raise RpcError('The attached resource requires embedded text content.')
                 result.append('Attached resource ' + str(resource.get('uri', '')) + ':\n' + resource['text'])
-            elif block.get('type') == 'resource_link':
+            elif kind == 'resource_link':
                 result.append('Attached resource link: ' + str(block.get('uri', '')))
             else:
-                raise RpcError('This model connection currently accepts text content only.')
-        return '\n'.join(result)
+                raise RpcError('Unsupported prompt content; attach text or an inline PNG/JPEG/GIF/WebP image.')
+        text = '\n'.join(result)
+        row = {'role': 'user', 'content': text}
+        if images:
+            row['images'] = images
+        try:
+            canonical_messages([row])
+        except ValueError as error:
+            raise RpcError(str(error)) from None
+        return text, images
+
+    @staticmethod
+    def _text(blocks: Any) -> str:
+        text, images = Server._prompt(blocks)
+        if images:
+            raise RpcError('Images need the multimodal prompt path; they cannot be converted to text.')
+        return text
 
     async def close(self) -> None:
         for session_id in self.sessions:

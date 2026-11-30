@@ -21,6 +21,15 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             sys.argv = previous
         return 0
+    if arguments and arguments[0] == "antigravity":
+        from .antigravity import main as antigravity_main
+        return antigravity_main(arguments[1:])
+    if arguments and arguments[0] == "setup":
+        from .installer import main as setup_main
+        return setup_main(arguments[1:])
+    if arguments and arguments[0] == "test":
+        from .connection_tests import main as test_main
+        return test_main(arguments[1:])
     if arguments and arguments[0] == "dashboard":
         from .dashboard import main as dashboard_main
         return dashboard_main(arguments[1:])
@@ -33,6 +42,9 @@ def main(argv: list[str] | None = None) -> int:
     diagnostics.add_argument("--route", help="Select route/model-id (login routes also accept route alone).")
     commands.add_parser("acp", help="Run the ACP stdio server; accepts --standalone.")
     commands.add_parser("dashboard", help="Open the local connection dashboard.")
+    commands.add_parser("antigravity", help="Check official Antigravity CLI compatibility; no inference or API fallback.")
+    commands.add_parser("setup", help="Plan or install an isolated Crew environment; accepts --install.")
+    commands.add_parser("test", help="Test one provider connection with an explicitly confirmed inference request.")
     args = parser.parse_args(arguments)
     if args.command == "providers":
         if args.json:

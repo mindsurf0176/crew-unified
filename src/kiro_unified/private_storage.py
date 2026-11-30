@@ -33,11 +33,14 @@ def _private_directory(path: Path) -> Path:
         with _locked_parents(parent):
             _reject_links(parent)
             if not parent.exists():
-                if os.name == 'nt':
-                    from ._windows_private import make_directory
-                    make_directory(parent)
-                else:
-                    parent.mkdir(mode=0o700)
+                try:
+                    if os.name == 'nt':
+                        from ._windows_private import make_directory
+                        make_directory(parent)
+                    else:
+                        parent.mkdir(mode=0o700)
+                except FileExistsError:
+                    pass  # A concurrent request can create it; verify below.
     with _locked_parents(path):
         _reject_links(path)
         if os.name == 'nt':
@@ -45,7 +48,7 @@ def _private_directory(path: Path) -> Path:
             verify_directory(path)
         else:
             info = path.stat()
-            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
                 raise ValueError('Private storage must be owner-only (0700).')
     return path
 

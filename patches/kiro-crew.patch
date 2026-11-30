@@ -213,7 +213,7 @@ new file mode 100644
 index 0000000..bee05bb
 --- /dev/null
 +++ b/src/kiro_crew/acp/harness/unified.py
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,354 @@
 +"""Crew's common policy runtime; inference is brokered outside its credential mask."""
 +
 +from __future__ import annotations
@@ -239,6 +239,8 @@ index 0000000..bee05bb
 +
 +INFER_METHOD = "_kiro_unified/infer"
 +HOOK_METHOD = "_kiro_unified/hook"
++HOOK_CONFIRM_METHOD = "_kiro_unified/hook/confirm"
++HOOK_COMMAND_METHOD = "_kiro_unified/hook/command"
 +CANCEL_METHOD = "_kiro_unified/cancel"
 +
 +from kiro_crew.acp.unified_state import LOAD_METHOD, SAVE_METHOD, STATE_METHODS, StateBindings, StateStore
@@ -399,7 +401,9 @@ index 0000000..bee05bb
 +    async def adopt_session_spec(self, state: Any, spec: dict[str, Any] | None) -> None:
 +        if not isinstance(spec, dict):
 +            raise ValueError("Unified sessions require the exact host-projected agent definition.")
-+        state["agent"] = copy.deepcopy(spec)
++        from kiro_unified.permission_catalog import project_agent
++        from kiro_crew.config.paths import config_dir
++        state["agent"] = project_agent(spec, Path(config_dir()))
 +
 +    def session_meta(self, state: Any, _servers: Any, **_kwargs: Any) -> dict[str, Any]:
 +        if not isinstance(state.get("agent"), dict):
@@ -473,7 +477,7 @@ index 0000000..bee05bb
 +
 +    @property
 +    def host_answered_methods(self) -> tuple[str, ...]:
-+        return (INFER_METHOD, HOOK_METHOD, *STATE_METHODS)
++        return (INFER_METHOD, HOOK_METHOD, HOOK_CONFIRM_METHOD, HOOK_COMMAND_METHOD, *STATE_METHODS)
 +
 +    async def answer_request(self, method: str) -> dict[str, Any]:
 +        raise ValueError("Unified inference requires a registered session and a bounded payload.")
@@ -531,6 +535,13 @@ index 0000000..bee05bb
 +                state["reasoning_effort"] = snapshot["reasoning_effort"]
 +                return {"state": snapshot}
 +            operation = persistence()
++        elif method == HOOK_COMMAND_METHOD:
++            from kiro_unified.hook_confirmations import run_configured_command
++            operation = run_configured_command(params, state=state)
++        elif method == HOOK_CONFIRM_METHOD:
++            from kiro_unified.hook_confirmations import confirm_configured_hook
++            from kiro_crew.config.paths import config_dir
++            operation = confirm_configured_hook(params, state=state, home=Path(config_dir()))
 +        elif method == HOOK_METHOD:
 +            from kiro_crew.acp.unified_inference import run_hook
 +
@@ -720,7 +731,7 @@ new file mode 100644
 index 0000000..c207eaa
 --- /dev/null
 +++ b/src/kiro_crew/acp/unified_inference.py
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,90 @@
 +"""Bounded, inference-only host requests from a registered common-runtime session."""
 +
 +from __future__ import annotations
@@ -743,13 +754,8 @@ index 0000000..c207eaa
 +    messages, tools = params.get("messages"), params.get("tools")
 +    if not isinstance(messages, list) or not 1 <= len(messages) <= 512:
 +        raise ValueError("Inference messages must be a bounded nonempty list.")
-+    for message in messages:
-+        if not isinstance(message, dict) or set(message) != {"role", "content"}:
-+            raise ValueError("Inference messages carry only role and content.")
-+        if message["role"] not in {"system", "user", "assistant", "tool"}:
-+            raise ValueError("Invalid inference message role.")
-+        if not isinstance(message["content"], str):
-+            raise ValueError("Inference message content must be text.")
++    from kiro_unified.messages import canonical_messages
++    messages = canonical_messages(messages)
 +    if (
 +        not isinstance(tools, list)
 +        or len(tools) > 1024
@@ -786,7 +792,7 @@ index 0000000..c207eaa
 +
 +    event, tool = params.get("event"), params.get("tool", "")
 +    arguments, result = params.get("arguments", {}), params.get("result", "")
-+    if event not in {"preToolUse", "postToolUse", "agentSpawn", "userPromptSubmit", "stop"}:
++    if event not in {"preToolUse", "postToolUse", "agentSpawn", "userPromptSubmit", "stop", "sessionEnd", "preTaskExec", "postTaskExec", "postFileCreate", "postFileSave", "manual"}:
 +        raise ValueError("Unknown Kiro hook event.")
 +    if not isinstance(tool, str) or len(tool) > 256 or not isinstance(arguments, dict):
 +        raise ValueError("Invalid Kiro hook tool arguments.")
@@ -1006,10 +1012,10 @@ index 0000000..75a26ab
 +    history = payload.get('history')
 +    if not isinstance(history, list) or len(history) > 4096:
 +        raise ValueError('Saved unified history is not a bounded list.')
-+    for row in history:
-+        if (not isinstance(row, dict) or set(row) != {'role', 'content'}
-+                or row['role'] not in {'user', 'assistant', 'tool'} or not isinstance(row['content'], str)):
-+            raise ValueError('Saved unified history contains an invalid message.')
++    if any(not isinstance(row, dict) or row.get('role') not in {'user', 'assistant', 'tool'} for row in history):
++        raise ValueError('Saved unified history contains an invalid message role.')
++    from kiro_unified.messages import canonical_messages
++    canonical_messages(history)
 +    if len(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()) > MAX_STATE_BYTES:
 +        raise ValueError('Saved unified state exceeds its size limit.')
 +    result = dict(payload)
@@ -5457,3 +5463,4 @@ index 20eb938..71b3a89 100644
    it('shows the backend label in sans font, with the id as a mono hint', () => {
      render(<ModelDropdownList
        models={[{ name: 'opus', displayName: 'Opus 5.5', description: '' }]}
+

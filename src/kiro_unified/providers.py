@@ -19,12 +19,44 @@ from urllib.parse import quote
 import httpx
 
 from .processes import spawn, terminate_tree
-from .private_storage import private_directory
+from .private_storage import private_directory, create_private
+from .messages import canonical_messages, text_messages
 from jsonschema import ValidationError, validate
 
 
 class ProviderError(RuntimeError):
     """A transport failed without exposing its credentials or provider body."""
+    def __init__(self, message: str, *, code: str = ''):
+        super().__init__(message)
+        self.code = code
+
+
+def _provider_http_error(response: httpx.Response, route: str) -> ProviderError:
+    values = set()
+    try:
+        error = response.json().get('error')
+        if isinstance(error, dict):
+            for field in ('code', 'type', 'status'):
+                if isinstance(error.get(field), str):
+                    values.add(error[field].upper())
+            details = error.get('details', [])
+            if isinstance(details, list):
+                for detail in details[:32]:
+                    if isinstance(detail, dict) and isinstance(detail.get('reason'), str):
+                        values.add(detail['reason'].upper())
+    except (ValueError, AttributeError, TypeError):
+        pass
+    if values & {'API_KEY_INVALID', 'API_KEY_EXPIRED', 'UNAUTHENTICATED', 'INVALID_API_KEY', 'AUTHENTICATION_ERROR'} or response.status_code == 401:
+        code, advice = 'auth_required', 'The API credential is invalid or expired; configure a valid existing key.'
+    elif values & {'RESOURCE_EXHAUSTED', 'INSUFFICIENT_QUOTA', 'RATE_LIMIT_ERROR', 'RATE_LIMIT_EXCEEDED'} or response.status_code == 429:
+        code, advice = 'quota_exceeded', 'The provider quota or rate limit was reached; check the account limits.'
+    elif values & {'MODEL_NOT_FOUND', 'NOT_FOUND'} or response.status_code == 404:
+        code, advice = 'model_unavailable', 'The selected model is unavailable; verify its ID and your account access.'
+    elif response.status_code == 403:
+        code, advice = 'organization_denied', 'This account or organization cannot access the selected provider route.'
+    else:
+        code, advice = 'provider_error', 'Check the connection, quota and model access.'
+    return ProviderError(f'{route} request failed (HTTP {response.status_code}); {advice}', code=code)
 
 
 @dataclass(frozen=True)
@@ -35,6 +67,8 @@ class Action:
 
 
 class Provider:
+    latest_usage: dict | None = None
+
     async def generate(
         self, messages: list[dict], tools: list[dict], *, model: str, cwd: str, effort: str = ""
     ) -> Action:
@@ -122,18 +156,38 @@ def _native_action(name: str, arguments: Any, text: str, tools: list[dict]) -> A
     return parse_action({"text": text, "tool": aliases[name], "arguments": arguments}, tools)
 
 
-def _messages(messages: list[dict]) -> list[dict[str, str]]:
-    result = []
-    for message in messages:
-        role, content = message.get("role"), message.get("content")
-        if role not in {"system", "user", "assistant", "tool"} or not isinstance(content, str):
-            raise ProviderError("The common runtime supplied an invalid message.")
-        # Canonical history contains no vendor-specific call ids. A tool result
-        # is context for the next model decision, not a new native API call.
-        if role == "tool":
-            role, content = "user", "Common runtime tool result:\n" + content
-        result.append({"role": role, "content": content})
+def _messages(messages: list[dict]) -> list[dict]:
+    try:
+        result = canonical_messages(messages)
+    except ValueError as error:
+        raise ProviderError(str(error)) from None
+    for message in result:
+        if message['role'] == 'tool':
+            message['role'], message['content'] = 'user', 'Common runtime tool result:\n' + message['content']
     return result
+
+
+def _content(message: dict, vendor: str):
+    if not message.get('images'):
+        return message['content'] if vendor != 'gemini' else [{'text': message['content']}]
+    if vendor == 'openai':
+        return ([{'type': 'input_text', 'text': message['content']}] if message['content'] else []) + [
+            {'type': 'input_image', 'image_url': 'data:' + image['mimeType'] + ';base64,' + image['data']}
+            for image in message['images']]
+    if vendor == 'anthropic':
+        return [{'type': 'image', 'source': {'type': 'base64', 'media_type': image['mimeType'], 'data': image['data']}}
+                for image in message['images']] + ([{'type': 'text', 'text': message['content']}] if message['content'] else [])
+    return [{'inlineData': {'mimeType': image['mimeType'], 'data': image['data']}} for image in message['images']] + ([{'text': message['content']}] if message['content'] else [])
+
+
+def _actual_usage(result: dict, route: str) -> dict | None:
+    raw = result.get('usageMetadata' if route == 'gemini-api' else 'usage')
+    if not isinstance(raw, dict):
+        return None
+    names = ({'input_tokens': 'promptTokenCount', 'output_tokens': 'candidatesTokenCount', 'total_tokens': 'totalTokenCount'}
+             if route == 'gemini-api' else {'input_tokens': 'input_tokens', 'output_tokens': 'output_tokens', 'total_tokens': 'total_tokens'})
+    out = {name: raw[key] for name, key in names.items() if isinstance(raw.get(key), int) and not isinstance(raw[key], bool) and raw[key] >= 0}
+    return out or None
 
 
 def _api_model(model: str) -> str:
@@ -230,14 +284,14 @@ class APIProvider(Provider):
     async def _post(self, url: str, headers: dict, body: dict) -> dict:
         try:
             if self.client is not None:
-                response = await self.client.post(url, headers=headers, json=body, timeout=API_TIMEOUT)
+                response = await self.client.post(url, headers=headers, json=body, timeout=API_TIMEOUT, follow_redirects=False)
             else:
                 async with httpx.AsyncClient(follow_redirects=False) as client:
                     response = await client.post(url, headers=headers, json=body, timeout=API_TIMEOUT)
         except httpx.HTTPError:
             raise ProviderError(f"{self.route} could not reach the official provider API.") from None
         if response.status_code >= 300:
-            raise ProviderError(f"{self.route} request failed (HTTP {response.status_code}); check the connection, quota and model access.")
+            raise _provider_http_error(response, self.route)
         try:
             result = response.json()
         except (ValueError, TypeError):
@@ -271,16 +325,18 @@ class APIProvider(Provider):
             raise ProviderError("The Anthropic model does not advertise the requested reasoning effort; no inference request was sent. Choose auto or a supported model.")
 
     async def generate(self, messages: list[dict], tools: list[dict], *, model: str, cwd: str, effort: str = "") -> Action:
+        self.latest_usage = None
         model = _api_model(model)
         effort = _require_effort(self.route, model, effort)
         key = self._key()
         history, declarations = _messages(messages), _tools(tools)
         if self.route == "openai-api":
             definitions = [{"type": "function", "name": f"tool_{i}", "description": t["description"], "parameters": t["schema"]} for i, t in enumerate(declarations)]
-            body = {"model": model, "input": history, "tools": definitions, "parallel_tool_calls": False, "store": False}
+            body = {"model": model, "input": [{"role": m["role"], "content": _content(m, "openai")} for m in history], "tools": definitions, "parallel_tool_calls": False, "store": False}
             if effort:
                 body["reasoning"] = {"effort": effort}
             result = await self._post("https://api.openai.com/v1/responses", {"Authorization": f"Bearer {key}"}, body)
+            self.latest_usage = _actual_usage(result, self.route)
             if result.get("status") in {"failed", "cancelled", "incomplete"}:
                 raise ProviderError("openai-api did not complete the model response.")
             calls, text = [], []
@@ -297,7 +353,7 @@ class APIProvider(Provider):
         if self.route == "anthropic-api":
             system = "\n\n".join(m["content"] for m in history if m["role"] == "system")
             body = {"model": model, "max_tokens": 4096, "system": system,
-                    "messages": [m for m in history if m["role"] != "system"],
+                    "messages": [{"role": m["role"], "content": _content(m, "anthropic")} for m in history if m["role"] != "system"],
                     "tools": [{"name": f"tool_{i}", "description": t["description"], "input_schema": t["schema"]} for i, t in enumerate(declarations)]}
             if declarations:
                 body["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
@@ -305,6 +361,7 @@ class APIProvider(Provider):
                 await self._anthropic_effort(model, key, effort)
                 body["output_config"] = {"effort": effort}
             result = await self._post("https://api.anthropic.com/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, body)
+            self.latest_usage = _actual_usage(result, self.route)
             if result.get("stop_reason") == "max_tokens":
                 raise ProviderError("anthropic-api reached the output limit before completing its decision.")
             parts = _objects(result.get("content", []))
@@ -316,13 +373,14 @@ class APIProvider(Provider):
                 return _native_action(calls[0].get("name", ""), calls[0].get("input"), text, tools)
             return _text_action(text)
         system = "\n\n".join(m["content"] for m in history if m["role"] == "system")
-        body = {"contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]} for m in history if m["role"] != "system"]}
+        body = {"contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": _content(m, "gemini")} for m in history if m["role"] != "system"]}
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
         if declarations:
             body["tools"] = [{"functionDeclarations": [{"name": f"tool_{i}", "description": t["description"], "parametersJsonSchema": t["schema"]} for i, t in enumerate(declarations)]}]
         model_name = model.removeprefix("models/")
         result = await self._post(f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model_name, safe='')}:generateContent", {"x-goog-api-key": key}, body)
+        self.latest_usage = _actual_usage(result, self.route)
         candidates = _objects(result.get("candidates", []))
         if len(candidates) != 1 or candidates[0].get("finishReason") not in {None, "STOP"}:
             raise ProviderError("gemini-api did not return one complete model decision.")
@@ -408,7 +466,7 @@ async def _run_cli(argv: list[str], *, prompt: str = "", env: dict[str, str], cw
 
 def _login_prompt(messages: list[dict], tools: list[dict], cwd: str) -> str:
     return json.dumps({"instruction": "Return exactly one JSON action matching the schema. Do not run any native tool. The common runtime executes requested tools after Kiro policy and approval. arguments_json must be a JSON object serialized as a string. Use tool=null and arguments_json=\"{}\" for a final text response.",
-                       "schema": LOGIN_SCHEMA, "working_directory": cwd, "messages": _messages(messages),
+                       "schema": LOGIN_SCHEMA, "working_directory": cwd, "messages": text_messages(_messages(messages)),
                        "available_tools": _tools(tools)}, ensure_ascii=False)
 
 
@@ -447,6 +505,11 @@ class LoginProvider(Provider):
         self.route = route
 
     async def generate(self, messages: list[dict], tools: list[dict], *, model: str, cwd: str, effort: str = "") -> Action:
+        self.latest_usage = None
+        history = _messages(messages)
+        images = [image for message in history for image in message.get('images', [])]
+        if images and self.route == 'gemini-login':
+            raise ProviderError('This login connection has no verified inference-only image input contract. Explicitly select its API connection for images; nothing was sent or billed.')
         effort = _require_effort(self.route, model, effort)
         if self.route == "codex-login":
             binary = os.environ.get("KIRO_CODEX_INFERENCE_BIN")
@@ -483,6 +546,14 @@ class LoginProvider(Provider):
                     argv.extend(["--model", model])
                 if effort:
                     argv.extend(["--config", f"model_reasoning_effort={json.dumps(effort)}"])
+                if images:
+                    if '--image' not in help_text:
+                        raise ProviderError('This inference-only Codex build does not advertise image input; update the pinned build or explicitly select an image-capable API connection.')
+                    import base64
+                    for index, image in enumerate(images):
+                        attachment = Path(scratch) / ('image-' + str(index) + '.' + image['mimeType'].split('/')[1])
+                        create_private(attachment, base64.b64decode(image['data']), max_bytes=1_048_576)
+                        argv.extend(['--image', str(attachment)])
                 argv.append("-")
             elif self.route == "claude-login":
                 help_text = await _run_cli([binary, "--help"], env=env, cwd=scratch)
@@ -493,6 +564,14 @@ class LoginProvider(Provider):
                 argv = [binary, "--print", "--safe-mode", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                         "--disable-slash-commands", "--no-chrome", "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(LOGIN_SCHEMA),
                         "--settings", '{"disableAllHooks":true}', "--permission-prompts", "none"]
+                if images:
+                    if '--input-format' not in help_text or '--output-format' not in help_text:
+                        raise ProviderError('This Claude Code version cannot accept structured inline image input; update it or explicitly select the API connection.')
+                    argv[argv.index('--output-format') + 1] = 'stream-json'
+                    argv.extend(['--input-format', 'stream-json', '--verbose'])
+                    blocks = [{'type': 'image', 'source': {'type': 'base64', 'media_type': image['mimeType'], 'data': image['data']}} for image in images]
+                    blocks.append({'type': 'text', 'text': prompt})
+                    prompt = json.dumps({'type': 'user', 'message': {'role': 'user', 'content': blocks}}, ensure_ascii=False) + '\n'
                 if model != "auto":
                     argv.extend(["--model", model])
                 if effort:
@@ -533,15 +612,29 @@ class LoginProvider(Provider):
             raw = await _run_cli(argv, prompt=prompt, env=env, cwd=scratch)
             if self.route == "codex-login":
                 _assert_codex_no_native_tools(raw)
+                for line in raw.splitlines():
+                    event = json.loads(line)
+                    if event.get('type') == 'turn.completed':
+                        self.latest_usage = _actual_usage(event, self.route)
                 if not output.is_file():
                     raise ProviderError("The inference-only Codex build returned no final decision.")
                 return _login_action(output.read_text(encoding="utf-8"), tools)
         try:
-            envelope = json.loads(raw)
-        except json.JSONDecodeError:
+            if images and self.route == 'claude-login':
+                events = [json.loads(line) for line in raw.splitlines() if line.strip()]
+                if any(not isinstance(event, dict) for event in events):
+                    raise ValueError
+                results = [event for event in events if event.get('type') == 'result']
+                if len(results) != 1:
+                    raise ValueError
+                envelope = results[0]
+            else:
+                envelope = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
             raise ProviderError("The login CLI did not return a valid JSON response.") from None
         if not isinstance(envelope, dict) or envelope.get("is_error") or envelope.get("error") or envelope.get("permission_denials"):
             raise ProviderError("The login CLI could not complete the model request.")
+        self.latest_usage = _actual_usage(envelope, self.route)
         if self.route == "claude-login":
             value = envelope.get("structured_output", envelope.get("result"))
         else:
@@ -556,8 +649,9 @@ class LoginProvider(Provider):
 
 
 def make_provider(route: str, *, credentials: dict[str, str] | None = None) -> Provider:
+    from .activity import observe_provider
     if route in {"openai-api", "anthropic-api", "gemini-api"}:
-        return APIProvider(route, credentials=credentials)
+        return observe_provider(APIProvider(route, credentials=credentials), route)
     if route in {"codex-login", "claude-login", "gemini-login"}:
-        return LoginProvider(route)
+        return observe_provider(LoginProvider(route), route)
     raise ProviderError("Unknown model connection; select a configured login or official API route.")

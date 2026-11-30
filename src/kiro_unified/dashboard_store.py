@@ -1,6 +1,7 @@
 """Private local dashboard profiles. Credential values belong only in Crew Vault."""
 from __future__ import annotations
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import threading
@@ -57,7 +58,8 @@ class DashboardStore:
             existing = next((c for c in profile['connections'] if c['id'] == identifier), None)
             if payload.get('id') and existing is None:
                 raise ValueError('Connection was not found.')
-            entry = {'id': identifier, 'route': route, 'model': model, 'label': label.strip()}
+            entry = {'id': identifier, 'route': route, 'model': model, 'label': label.strip(),
+                     'updated_at': datetime.now(timezone.utc).isoformat()}
             if existing and existing['route'] == route and existing.get('vault_ref'):
                 entry['vault_ref'] = existing['vault_ref']
             if key:
